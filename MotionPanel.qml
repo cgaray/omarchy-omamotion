@@ -25,8 +25,7 @@ Item {
         window.visible = true
         configWriter.read()
         configWriter.probe()
-        presetsReady = false
-        presetFile.read()
+        presetFile.load()
         focusScope.forceActiveFocus()
     }
 
@@ -51,8 +50,6 @@ Item {
     property string fileText: ""
     property bool advancedMode: false
     property string customPresetName: ""
-    property var customPresets: []
-    property bool presetsReady: false
     property bool pendingRemoval: false
     readonly property bool configLocked: lockReason !== ""
     property string lockReason: ""
@@ -86,52 +83,26 @@ Item {
         onProbed: function (available) { root.backupAvailable = available }
     }
 
-    // presets.json is user data on a predictable path, so it gets the same
-    // guarded treatment as the config: no FileView, no follow, bounded read.
-    SafeFile {
+    PresetFile {
         id: presetFile
-        path: Quickshell.env("HOME") + "/.config/omarchy/plugins/io.github.cgaray.omamotion/presets.json"
-        onLoaded: function (ok, text, message) { root.loadCustomPresets(ok, text) }
-        onWritten: function (ok, message) { root.onPresetWritten(ok, message) }
-    }
-
-    SafeFile {
-        id: legacyPresetFile
-        path: Quickshell.env("HOME") + "/.config/omamotion/presets.json"
-        onLoaded: function (ok, text, message) { root.migrateLegacyPresets(ok, text) }
-    }
-
-    function loadCustomPresets(ok, text) {
-        var result = PresetStore.parse(text)
-        presetsReady = (ok || presetFile.readCode === 24) && result.ok
-        customPresets = result.presets
-        if (!presetsReady) statusText = result.error || "Could not read presets"
-        else if (!customPresets.length) legacyPresetFile.read()
-    }
-
-    function migrateLegacyPresets(ok, text) {
-        if (!ok || customPresets.length > 0) return
-        var result = PresetStore.parse(text)
-        if (!result.ok || result.presets.length === 0) return
-        presetFile.write(JSON.stringify(result.presets))
-    }
-
-    function onPresetWritten(ok, message) {
-        if (ok) {
-            customPresets = PresetStore.parse(presetFile.readText).presets
-            customPresetName = ""
+        onErrorChanged: if (error) root.statusText = error
+        onWritten: function(ok, message) {
+            if (ok) {
+                accept(true, readText, "")
+                root.customPresetName = ""
+            }
+            root.statusText = ok ? "Preset saved" : "Could not save preset — " + message
         }
-        statusText = ok ? "Preset saved" : "Preset could not be written — " + message
     }
 
     function saveCustomPreset() {
-        if (!presetsReady || presetFile.busy || configLocked) return
+        if (!presetFile.ready || presetFile.busy || configLocked) return
         var name = customPresetName.trim()
         if (name === "") {
             statusText = "Enter a name for this preset"
             return
         }
-        var result = PresetStore.upsert(customPresets, name, root.state)
+        var result = PresetStore.upsert(presetFile.presets, name, root.state)
         if (!result.ok) {
             statusText = result.error
             return
@@ -264,7 +235,7 @@ Item {
 
     // ---- leaf mutations -------------------------------------------------------
     function setEnabled(leaf, v) { state.animations[leaf].enabled = v; markChanged(leaf) }
-    function setSpeed(leaf, v)   { state.animations[leaf].speed = MotionState.clampSpeed(v); markChanged(leaf) }
+    function setSpeed(leaf, v)   { state.animations[leaf].speed = MotionState.clampSpeed(round2(v)); markChanged(leaf) }
     function setBezier(leaf, nm) { state.animations[leaf].bezier = nm; markChanged(leaf) }
     function setStyle(leaf, s)   { state.animations[leaf].style = s; markChanged(leaf) }
 
@@ -366,7 +337,7 @@ Item {
                     anchors.left: parent.left
                     anchors.verticalCenter: parent.verticalCenter
                     checked: !!root.entryVal(leafRow.leafName, "enabled", false)
-                    onToggled: root.setEnabled(leafRow.leafName, checked)
+                    onToggled: root.setEnabled(leafRow.leafName, !checked)
                 }
 
                 Text {
@@ -413,13 +384,7 @@ Item {
                         maximum: MotionState.SPEED_MAX
                         step: 0.01
                         value: root.entryVal(leafRow.leafName, "speed", 1)
-                        // Commit only while dragging. The value binding also
-                        // changes this property during initialization.
-                        onValueChanged: {
-                            var cur = root.entryVal(leafRow.leafName, "speed", -1)
-                            if (dragging && Math.abs(value - cur) > 0.001)
-                                root.setSpeed(leafRow.leafName, value)
-                        }
+                        onMoved: function(v) { root.setSpeed(leafRow.leafName, v) }
                     }
                 }
             }
@@ -618,13 +583,13 @@ Item {
                     }
                     Button {
                         text: "Save preset"
-                        enabled: !presetFile.busy && root.presetsReady && !root.configLocked
+                        enabled: !presetFile.busy && presetFile.ready && !root.configLocked
                         onClicked: root.saveCustomPreset()
                     }
                     Text {
                         textFormat: Text.PlainText
-                        text: root.customPresets.length > 0
-                            ? root.customPresets.length + " saved"
+                        text: presetFile.presets.length > 0
+                            ? presetFile.presets.length + " saved"
                             : "Saved presets appear in the bar"
                         color: Commons.Color.muted
                         font.family: Style.font.family

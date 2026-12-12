@@ -106,6 +106,7 @@ function parse(text) {
         if (isReservedKey(name)) return { ok: false, presets: [], error: "Preset " + (i + 1) + " is invalid" }
         names[name] = true
         preset.name = name
+        MotionState.fillWorkspaceDefaults(preset.state)
     }
     return { ok: true, presets: parsed }
 }

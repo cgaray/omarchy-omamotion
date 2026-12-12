@@ -38,7 +38,7 @@ var LEAVES = [
     { leaf: "layersOut",     family: "layers",      group: "Layers",      enabled: true,  speed: 1.5,  bezier: "linear",       style: "fade" },
     { leaf: "fadeLayersIn",  family: "fade",        group: "Layers",      enabled: true,  speed: 1.79, bezier: "almostLinear" },
     { leaf: "fadeLayersOut", family: "fade",        group: "Layers",      enabled: true,  speed: 1.39, bezier: "almostLinear" },
-    { leaf: "workspaces",    family: "workspaces",  group: "Workspaces",  enabled: false }
+    { leaf: "workspaces",    family: "workspaces",  group: "Workspaces",  enabled: false, speed: 2, bezier: "easeOutQuint" }
 ]
 
 var GROUP_ORDER = ["Global", "Windows", "Layers", "Fades", "Workspaces", "Chrome"]
@@ -82,6 +82,16 @@ function defaultState() {
     return { curves: cloneCurves(STOCK_CURVES), animations: animations }
 }
 
+// Older Lua blocks and JSON presets stored only the workspace toggle.
+function fillWorkspaceDefaults(state) {
+    var entry = state.animations.workspaces
+    if (!entry) return
+    var meta = leafMeta("workspaces")
+    if (entry.speed === undefined) entry.speed = meta.speed
+    if (entry.bezier === undefined)
+        entry.bezier = state.curves[meta.bezier] ? meta.bezier : "default"
+}
+
 function cloneCurves(src) {
     var out = {}
     for (var name in src)
@@ -106,6 +116,9 @@ function applyPreset(state, name) {
         scaleSpeeds(s.animations, 0.5)
         s.animations.windowsIn.style = "popin 94%"
         s.animations.fade.bezier = "quick"
+        s.animations.workspaces.enabled = true
+        s.animations.workspaces.speed = 2
+        s.animations.workspaces.style = "slide"
     } else if (name === "Playful") {
         scaleSpeeds(s.animations, 1.35)
         s.animations.windows.bezier = "easeInOutCubic"

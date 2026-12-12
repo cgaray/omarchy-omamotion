@@ -60,8 +60,11 @@ presets.
 Presets are stored as validated JSON in:
 
 ```text
-~/.config/omarchy/plugins/io.github.cgaray.omamotion/presets.json
+~/.config/omarchy/omamotion-presets.json
 ```
+
+The studio and bar read earlier preset locations until your first save copies
+the library outside the plugin directory. This keeps the studio open while saving.
 
 The file is limited to 32 presets and 64 KiB. Presets contain data only; they
 cannot contain commands or executable hooks.

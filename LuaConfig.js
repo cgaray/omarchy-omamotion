@@ -67,6 +67,7 @@ function readState(text) {
     try {
         var state = parseBody(text.substring(block.begin + BEGIN.length, block.end - END.length))
         if (!PresetStore.validState(state)) throw new Error("Invalid animation settings")
+        MotionState.fillWorkspaceDefaults(state)
         return { found: true, state: state, error: "" }
     } catch (err) {
         return { found: true, state: null, error: String(err) }

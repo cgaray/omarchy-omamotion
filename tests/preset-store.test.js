@@ -150,4 +150,19 @@ for (const bad of ["unexpected()", "hl.animation({leaf='fade', enabled=1})",
                    "hl.animation({leaf='fade', enabled=true, enabled=false})"])
   assert.ok(lua.readState(lua.applyToText("", bad)).error)
 
+const snappy = motion.applyPreset(state, "Snappy")
+assert.deepStrictEqual({ ...snappy.animations.workspaces }, {
+  enabled: true, speed: 2, bezier: "easeOutQuint", style: "slide"
+})
+for (const enabled of [false, true]) {
+  const old = motion.defaultState()
+  old.animations.workspaces = { enabled }
+  const saved = store.parse(JSON.stringify([{name: "Legacy", state: old}]))
+  const config = lua.readState(lua.applyToText("", 'hl.animation({leaf="workspaces", enabled=' + enabled + '})'))
+  for (const repaired of [saved.presets[0].state, config.state]) {
+    assert.deepStrictEqual({ ...repaired.animations.workspaces },
+                           { enabled, speed: 2, bezier: "easeOutQuint" })
+  }
+}
+
 console.log("preset-store tests passed")

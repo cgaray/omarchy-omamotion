@@ -20,7 +20,6 @@ Panel {
 
     property string fileText: ""
     property var state: null
-    property var customPresets: []
     property var hoveredPreset: null
     property real previewProgress: 0
     property string saveStatus: "Loading settings…"
@@ -34,7 +33,7 @@ Panel {
         for (var vibe of MotionState.VIBES)
             rows.push({ name: vibe.name, desc: vibe.desc,
                         state: MotionState.applyPreset(state || MotionState.defaultState(), vibe.id) })
-        for (var custom of customPresets)
+        for (var custom of presetFile.presets)
             rows.push({ name: custom.name, desc: "Saved preset", state: custom.state })
         return rows
     }
@@ -106,26 +105,17 @@ Panel {
         }
     }
 
-    Component.onCompleted: { configWriter.read(); presetFile.read() }
+    Component.onCompleted: { configWriter.read(); presetFile.load() }
     onOpenedChanged: {
         hoveredPreset = null
         if (!root.opened) return
         state = null
         saveStatus = "Loading settings…"
         configWriter.read()
-        presetFile.read()
+        presetFile.load()
     }
 
-    // Same guarded treatment as the config: presets.json sits on a
-    // predictable path and is user data, so no FileView is pointed at it.
-    SafeFile {
-        id: presetFile
-        path: Quickshell.env("HOME") + "/.config/omarchy/plugins/io.github.cgaray.omamotion/presets.json"
-        onLoaded: function (ok, text, message) {
-            var result = ok ? PresetStore.parse(text) : null
-            root.customPresets = result && result.ok ? result.presets : []
-        }
-    }
+    PresetFile { id: presetFile }
 
     Component {
         id: motionIcon
