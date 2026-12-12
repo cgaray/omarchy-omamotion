@@ -1,5 +1,6 @@
 import QtQuick
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 import "Bezier.js" as BezierLib
 
@@ -47,15 +48,16 @@ Item {
     }
 
     function trigger(m) {
+        holdTimer.stop()
         mode = m
-        progress = 0
-        playing = true
+        playing = !!spec && spec.entry.enabled
+        progress = playing ? 0 : 1
+        stage.requestPaint()
     }
 
     // Animation driver -----------------------------------------------------
     property real progress: 0     // 0..1 through the motion
     property bool playing: false
-    property bool phaseOut: false
 
     Timer {
         id: ticker
@@ -67,7 +69,7 @@ Item {
             if (root.progress >= 1) {
                 root.progress = 1
                 root.playing = false
-                if (!root.holdTimer.running) root.holdTimer.restart()
+                if (!holdTimer.running) holdTimer.restart()
             }
             stage.requestPaint()
         }
@@ -89,10 +91,10 @@ Item {
             ctx.clearRect(0, 0, width, height)
 
             // Preview background
-            ctx.fillStyle = Qt.rgba(Color.background.r, Color.background.g, Color.background.b, 1)
+            ctx.fillStyle = Qt.rgba(Commons.Color.background.r, Commons.Color.background.g, Commons.Color.background.b, 1)
             roundedRect(ctx, 0, 0, width, height, 10)
             ctx.fill()
-            ctx.strokeStyle = Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.14)
+            ctx.strokeStyle = Qt.rgba(Commons.Color.foreground.r, Commons.Color.foreground.g, Commons.Color.foreground.b, 0.14)
             ctx.lineWidth = 1
             roundedRect(ctx, 0.5, 0.5, width - 1, height - 1, 10)
             ctx.stroke()
@@ -116,14 +118,14 @@ Item {
             var secondY = vertical ? firstY + paneH + gap : firstY
 
             function pane(x, y, label) {
-                ctx.fillStyle = Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.035)
-                ctx.strokeStyle = Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.20)
+                ctx.fillStyle = Qt.rgba(Commons.Color.foreground.r, Commons.Color.foreground.g, Commons.Color.foreground.b, 0.035)
+                ctx.strokeStyle = Qt.rgba(Commons.Color.foreground.r, Commons.Color.foreground.g, Commons.Color.foreground.b, 0.20)
                 ctx.lineWidth = 1
                 roundedRect(ctx, x, y, paneW, paneH, 8)
                 ctx.fill()
                 roundedRect(ctx, x + 0.5, y + 0.5, paneW - 1, paneH - 1, 8)
                 ctx.stroke()
-                ctx.fillStyle = Color.muted
+                ctx.fillStyle = Commons.Color.muted
                 ctx.font = "12px sans-serif"
                 ctx.fillText(label, x + 10, y + 18)
             }
@@ -141,14 +143,14 @@ Item {
             var wy = centerY - wh / 2
 
             ctx.globalAlpha = root.doFade ? clamp01(appear) : 1
-            ctx.fillStyle = Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.16)
+            ctx.fillStyle = Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.16)
             roundedRect(ctx, wx, wy, ww, wh, 8)
             ctx.fill()
-            ctx.strokeStyle = Color.accent
+            ctx.strokeStyle = Commons.Color.accent
             ctx.lineWidth = 1.5
             roundedRect(ctx, wx, wy, ww, wh, 8)
             ctx.stroke()
-            ctx.strokeStyle = Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.20)
+            ctx.strokeStyle = Qt.rgba(Commons.Color.foreground.r, Commons.Color.foreground.g, Commons.Color.foreground.b, 0.20)
             ctx.lineWidth = 1
             roundedRect(ctx, wx + ww * 0.08, wy + wh * 0.16, ww * 0.84, 2, 1)
             ctx.stroke()
@@ -159,8 +161,7 @@ Item {
 
     function eased() {
         if (!solver) return progress
-        var x = mode === "close" ? 1 - progress : progress
-        return solver.at(clamp01(x))
+        return solver.at(clamp01(progress))
     }
 
     function slideOffset(k) {
@@ -188,7 +189,7 @@ Item {
     function lerp(a, b, k) { return a + (b - a) * k }
     function clamp01(v) { return Math.min(1, Math.max(0, v)) }
 
-    onSpecChanged: { progress = 0; playing = false; stage.requestPaint() }
+    onSpecChanged: { holdTimer.stop(); progress = 1; playing = false; stage.requestPaint() }
     onModeChanged: stage.requestPaint()
 
     // Controls -------------------------------------------------------------

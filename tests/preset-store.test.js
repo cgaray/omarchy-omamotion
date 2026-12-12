@@ -14,9 +14,8 @@ function load(file, imports = {}) {
 
 const motion = load("MotionState.js")
 const store = load("PresetStore.js", { MotionState: motion })
-const lua = load("LuaConfig.js", { MotionState: motion })
+const lua = load("LuaConfig.js", { MotionState: motion, PresetStore: store })
 const state = motion.defaultState()
-const leafOrder = motion.LEAVES.map((m) => m.leaf)
 
 let result = store.upsert([], "Overshoot", state)
 assert.strictEqual(result.ok, true)
@@ -61,7 +60,7 @@ assert.strictEqual(refused.found, false)
 assert.strictEqual(refused.state, null)
 
 // A file just under the cap is still parsed normally.
-const padded = "-- pad\n".repeat(1000) + lua.applyToText("", lua.generateBody(state, leafOrder))
+const padded = "-- pad\n".repeat(1000) + lua.applyToText("", lua.generateBody(state))
 assert.strictEqual(lua.exceedsLimit(padded), false)
 assert.strictEqual(lua.readState(padded).found, true)
 
@@ -70,14 +69,14 @@ assert.strictEqual(lua.readState(padded).found, true)
 const hostile = JSON.parse(JSON.stringify(state))
 hostile.curves['bad", hacked = true, x = "'] = { p1: [0.2, 0.2], p2: [0.8, 0.8] }
 hostile.animations.windows.style = 'fade", hacked = true, style = "'
-const body = lua.generateBody(hostile, leafOrder)
+const body = lua.generateBody(hostile)
 assert.strictEqual(body.includes("hacked"), false)
 assert.strictEqual(lua.readState(lua.applyToText("", body)).error, "")
 
 // Legitimate stock styles and curve names survive the filter.
 const styled = JSON.parse(JSON.stringify(state))
 styled.animations.windowsIn.style = "popin 87%"
-assert.ok(lua.generateBody(styled, leafOrder).includes('style = "popin 87%"'))
+assert.ok(lua.generateBody(styled).includes('style = "popin 87%"'))
 
 // --- keys that are not data ------------------------------------------------
 // "__proto__" matches the token charset and, assigned to a plain object,
@@ -101,8 +100,54 @@ assert.strictEqual(store.parse(JSON.stringify([{ name: "Real", state }])).ok, tr
 // A curve named __proto__ must not become the curves map's prototype.
 const proto = lua.readState(
   lua.BEGIN + '\nhl.curve("__proto__", { type = "bezier", points = { { 0.1, 0.2 }, { 0.3, 0.4 } } })\n' + lua.END)
-assert.strictEqual(proto.state.curves.p1, undefined, "curves must not inherit from parsed input")
-assert.strictEqual(lua.generateBody({ curves: { __proto__: { p1: [0, 0], p2: [1, 1] } }, animations: {} },
-                                    leafOrder).includes("__proto__"), false)
+assert.ok(proto.error, "reserved curve names must fail closed")
+assert.strictEqual(lua.generateBody({ curves: { __proto__: { p1: [0, 0], p2: [1, 1] } }, animations: {} }).includes("__proto__"), false)
+
+// Reset owns only its insertion, even after someone appends settings.
+for (const original of ["", "a", "a\n", "a\n\n", "-- café\r\n"]) {
+  const saved = lua.applyToText(original, body)
+  assert.strictEqual(lua.applyToText(saved, null), original)
+  const suffix = "\nhl.config({})\n"
+  const updated = lua.applyToText(saved + suffix, "new")
+  assert.strictEqual(lua.applyToText(updated, null), original + suffix)
+}
+const block = lua.applyToText("", body)
+for (const damaged of [lua.BEGIN, lua.END, block + "\n" + block, lua.END + "\n" + lua.BEGIN]) {
+  assert.ok(lua.readState(damaged).error)
+  assert.strictEqual(lua.applyToText(damaged, null), damaged)
+  assert.strictEqual(lua.applyToText(damaged, body), damaged)
+}
+const quoted = 'local example = "' + lua.BEGIN + '"'
+assert.strictEqual(lua.readState(quoted).found, false)
+
+for (const vibe of motion.VIBES) {
+  const preset = motion.applyPreset(state, vibe.id)
+  const saved = store.upsert([], "Mine", preset)
+  assert.ok(saved.ok, vibe.id)
+  const loaded = store.parse(saved.text).presets[0].state
+  const text = lua.applyToText("", lua.generateBody(loaded))
+  const reopened = lua.readState(text)
+  assert.strictEqual(reopened.error, "")
+  assert.strictEqual(motion.currentVibe(reopened.state), vibe.id)
+  const resaved = store.upsert([], "After reopening", reopened.state)
+  assert.ok(store.parse(resaved.text).ok)
+  assert.strictEqual(lua.generateBody(reopened.state), lua.generateBody(preset))
+}
+
+for (const meta of motion.LEAVES) {
+  for (const [token] of motion.simpleStylesFor(meta.family) || [])
+    assert.ok(motion.stylesFor(meta.family).includes(token), token)
+  for (const style of motion.stylesFor(meta.family)) {
+    const edited = motion.defaultState()
+    edited.animations[meta.leaf].style = style
+    const generated = lua.generateBody(edited)
+    const read = lua.readState(lua.applyToText("", generated))
+    assert.strictEqual(read.error, "", meta.leaf + " " + style)
+    assert.strictEqual(lua.generateBody(read.state), generated)
+  }
+}
+for (const bad of ["unexpected()", "hl.animation({leaf='fade', enabled=1})",
+                   "hl.animation({leaf='fade', enabled=true, enabled=false})"])
+  assert.ok(lua.readState(lua.applyToText("", bad)).error)
 
 console.log("preset-store tests passed")

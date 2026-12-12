@@ -1,5 +1,6 @@
 import QtQuick
 import qs.Commons
+import qs.Commons as Commons
 import "Bezier.js" as BezierLib
 
 // Interactive cubic-bezier editor. Normalized space: x in [0,1],
@@ -47,7 +48,7 @@ Canvas {
         ctx.clearRect(0, 0, width, height)
 
         // Frame + grid
-        ctx.strokeStyle = Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.10)
+        ctx.strokeStyle = Qt.rgba(Commons.Color.foreground.r, Commons.Color.foreground.g, Commons.Color.foreground.b, 0.10)
         ctx.lineWidth = 1
         for (var g = 0; g <= 4; g++) {
             var gx = px(g / 4)
@@ -57,13 +58,13 @@ Canvas {
         }
 
         // Control arms
-        ctx.strokeStyle = Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.45)
+        ctx.strokeStyle = Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.45)
         ctx.lineWidth = 1.5
         ctx.beginPath(); ctx.moveTo(px(0), py(0)); ctx.lineTo(px(p1x), py(p1y)); ctx.stroke()
         ctx.beginPath(); ctx.moveTo(px(1), py(1)); ctx.lineTo(px(p2x), py(p2y)); ctx.stroke()
 
         // The curve
-        ctx.strokeStyle = Color.accent
+        ctx.strokeStyle = Commons.Color.accent
         ctx.lineWidth = 2.5
         ctx.beginPath()
         for (var s = 0; s <= 64; s++) {
@@ -75,7 +76,7 @@ Canvas {
 
         // Tracer dot at current sweep progress
         var ty = solver.at(tracer.t)
-        ctx.fillStyle = Color.urgent
+        ctx.fillStyle = Commons.Color.urgent
         ctx.beginPath()
         ctx.arc(px(tracer.t), py(ty), 5, 0, Math.PI * 2)
         ctx.fill()
@@ -85,7 +86,7 @@ Canvas {
         drawHandle(ctx, p2x, p2y)
 
         // Axis labels
-        ctx.fillStyle = Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.55)
+        ctx.fillStyle = Qt.rgba(Commons.Color.foreground.r, Commons.Color.foreground.g, Commons.Color.foreground.b, 0.55)
         ctx.font = "600 11px " + Style.font.family
         ctx.fillText("0", px(0) - 3, py(0) + 14)
         ctx.fillText("t", px(1) - 4, py(0) + 14)
@@ -93,8 +94,8 @@ Canvas {
     }
 
     function drawHandle(ctx, hx, hy) {
-        ctx.fillStyle = Color.background
-        ctx.strokeStyle = Color.accent
+        ctx.fillStyle = Commons.Color.background
+        ctx.strokeStyle = Commons.Color.accent
         ctx.lineWidth = 2
         ctx.beginPath()
         ctx.arc(px(hx), py(hy), 7, 0, Math.PI * 2)

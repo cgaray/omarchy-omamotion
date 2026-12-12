@@ -1,8 +1,9 @@
 # OmaMotion
 
-OmaMotion is an Omarchy shell plugin for editing Hyprland animation settings.
-It provides a preset picker, a simple editor, an advanced editor, a curve
-editor, and a live preview.
+Hover over a preset to preview it. Click to apply it to Hyprland.
+Right-click the bar icon to fine-tune individual animations in the studio.
+
+Requires Omarchy 4.5 or 4.6 with the Omarchy shell and Lua configuration.
 
 ![OmaMotion studio](preview-overlay.png)
 ![OmaMotion bar picker](preview.png)
@@ -28,7 +29,7 @@ omarchy plugin remove io.github.cgaray.omamotion --yes
 The plugin does not change Hyprland configuration during removal. Use **Reset
 all** first to remove OmaMotion's managed animation block.
 
-## Bar Picker
+## Bar picker
 
 The bar widget provides the Instant, Snappy, Balanced, Smooth, and Playful
 presets. Click a preset to apply it. Right-click the widget to open the studio.
@@ -44,7 +45,7 @@ omarchy plugin enable io.github.cgaray.omamotion right
 
 Simple mode uses labels such as Window opens, Panel fades out, Fast, and Slide.
 Advanced mode exposes every animation leaf, curve selection, raw style tokens,
-and custom curves.
+and custom curves. Switch between **Preview** and **Curves** in Advanced mode.
 
 The preview supports window and layer open, close, move, and layer modes. It
 also shows two workspace panes and uses stacked panes for vertical workspace
@@ -52,7 +53,7 @@ styles. The preview is an approximation of the compositor.
 
 ## Custom Presets
 
-Use **Save current preset** in the studio. A preset contains the current
+Use **Save preset** in the studio. A preset contains the current
 animation state and curve library. The bar picker previews and applies saved
 presets.
 
@@ -83,73 +84,29 @@ Only the content between these markers is rewritten:
 Content outside the block is preserved. Reset removes the block. State reading
 uses a literal parser and does not evaluate the user's Lua configuration.
 
-OmaMotion never opens any file directly. Every file it reads or writes — the
-config, its backup, the preset store, and the launcher entry — goes through
-one helper, so nothing follows symlinks, blocks, or reads unbounded, and the
-helper resolves its own tools from a fixed `PATH`. Reads open with `O_NOFOLLOW|O_NONBLOCK` and stop
-just past the 1 MiB limit. Saves are staged in a sibling temporary file,
-given the live file's permission bits, checked for a complete byte count,
-and only then renamed over the original — so an interrupted save cannot
-truncate the config. The file being replaced is snapshotted, after the stage
-is verified, to:
+The studio and picker read the file when opened. If the file has changed
+when OmaMotion stages a save, reopen the editor to load the newer version.
+OmaMotion refuses broken markers, unsupported managed settings, symlinks,
+non-regular files and configurations over 1 MiB.
 
-```text
-~/.config/hypr/looknfeel.lua.omamotion.bak
-```
+**Reset all** removes the managed block. **Restore backup** replaces the
+**entire file**, including unrelated edits, with the snapshot from the
+previous save at `~/.config/hypr/looknfeel.lua.omamotion.bak`.
 
-**Restore backup** in the studio puts that copy back. The snapshot is written
-by rename, never by redirection, so a symlink planted at that predictable
-path is replaced rather than followed. A failed save leaves the snapshot
-alone, so an aborted write never destroys the recovery point. A config or
-backup that is a symlink, a fifo, or not a regular file is refused rather
-than followed, and a `looknfeel.lua` larger than 1 MiB is neither parsed nor
-rewritten; the editor reports the file and leaves it alone.
-
-Because nothing watches the file, the studio reads it when it opens and the
-bar picker when its menu opens, rather than live.
-
-Hyprland watches `looknfeel.lua`, so saved changes apply live. The QML preview
-is separate from the compositor and is intended for visual comparison.
-
-## Managed Settings
-
-| Section | Leaves |
-| --- | --- |
-| Global | `global` |
-| Windows | `windows`, `windowsIn`, `windowsOut` |
-| Layers | `layers`, `layersIn`, `layersOut`, `fadeLayersIn`, `fadeLayersOut` |
-| Fades | `fadeIn`, `fadeOut`, `fade`, `fadeSwitch` |
-| Workspaces | `workspaces` |
-| Chrome | `border` |
-
-Theme colors are not edited. Omarchy's theme system owns them.
-
-## Launcher Integration
-
-The service installs a desktop entry at:
-
-```text
-~/.local/share/applications/omamotion.desktop
-```
-
-The entry contains an `X-OmaMotion-Managed=true` marker. The service only
-updates or removes an entry carrying that marker.
-
-## Requirements
-
-- Omarchy 4 with `omarchy-shell`
-- Hyprland 0.56 or newer with Lua configuration support
-- No external runtime dependencies
+The launcher entry is `~/.local/share/applications/omamotion.desktop`.
+The plugin marks its entry with `X-OmaMotion-Managed=true`.
 
 ## Development
 
-Run the local checks before submitting changes:
+Run from this checkout on Omarchy. The last command requires a running shell
+and discovers the checkout only if installed in the plugins directory.
 
 ```bash
-qmllint *.qml
 node tests/preset-store.test.js
 node tests/config-writer.test.js
-omarchy plugin validate .
+omarchy plugin validate "$PWD"
+qmllint -I "$OMARCHY_PATH/shell" "$PWD"/*.qml
+omarchy-shell shell rescanPlugins && omarchy plugin list --json
 ```
 
 ## License

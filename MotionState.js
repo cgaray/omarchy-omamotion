@@ -15,7 +15,7 @@ var STOCK_CURVES = {
     "quick": { p1: [0.15, 0], p2: [0.1, 1] }
 }
 
-var CURVE_KINDS = ["default", "linear"].concat(Object.keys(STOCK_CURVES))
+var CURVE_KINDS = ["default"].concat(Object.keys(STOCK_CURVES))
 
 function isEditableCurve(name) {
     return Object.prototype.hasOwnProperty.call(STOCK_CURVES, name)
@@ -47,8 +47,8 @@ var GROUP_ORDER = ["Global", "Windows", "Layers", "Fades", "Workspaces", "Chrome
 var STYLES = {
     "windows":    ["", "fade", "slide", "slide left", "slide right", "slide top", "slide bottom",
                    "slide next", "slide prev", "slide center", "slidevert",
-                   "popin 60%", "popin 70%", "popin 80%", "popin 87%", "popin 95%",
-                   "slide fade", "popin 80% fade"],
+                   "popin 60%", "popin 70%", "popin 80%", "popin 87%", "popin 92%", "popin 94%", "popin 95%",
+                   "slide fade", "popin 80% fade", "popin 87% fade"],
     "layers":     ["", "fade", "slide", "slide fade", "popin 80%", "popin 80% fade"],
     "workspaces": ["", "fade", "slide", "slidevert", "swipe"],
     "fade":       [""],
@@ -89,41 +89,25 @@ function cloneCurves(src) {
     return out
 }
 
-function cloneState(s) {
-    return JSON.parse(JSON.stringify(s))
-}
-
-function statesEqual(a, b) {
-    return JSON.stringify(a) === JSON.stringify(b)
-}
-
-// ---------------------------------------------------------------- presets
-
-function presetNames() {
-    return ["Omarchy stock", "Butter", "Snappy", "Dramatic", "Instant"]
-}
-
 // Presets replace the animations table wholesale and keep the curve library.
 function applyPreset(state, name) {
-    var s = cloneState(state)
-    var base = defaultState()
-    if (name === "Omarchy stock") {
-        s.animations = base.animations
-    } else if (name === "Butter") {
-        s.animations = scaled(base.animations, 1.7)
+    var s = defaultState()
+    s.curves = state.curves
+    if (name === "Smooth") {
+        scaleSpeeds(s.animations, 1.7)
         s.animations.windowsIn.style = "popin 92%"
         s.animations.windows.bezier = "easeInOutCubic"
-        s.animations.layersIn.speed = round2(base.animations.layersIn.speed * 1.5)
+        s.animations.layersIn.speed = round2(leafMeta("layersIn").speed * 1.5)
         s.animations.workspaces.enabled = true
         s.animations.workspaces.style = "slide"
         s.animations.workspaces.speed = 4.5
         s.animations.workspaces.bezier = "easeInOutCubic"
     } else if (name === "Snappy") {
-        s.animations = scaled(base.animations, 0.5)
+        scaleSpeeds(s.animations, 0.5)
         s.animations.windowsIn.style = "popin 94%"
         s.animations.fade.bezier = "quick"
-    } else if (name === "Dramatic") {
-        s.animations = scaled(base.animations, 1.35)
+    } else if (name === "Playful") {
+        scaleSpeeds(s.animations, 1.35)
         s.animations.windows.bezier = "easeInOutCubic"
         s.animations.windowsIn.style = "slide top"
         s.animations.windowsOut.style = "slide bottom"
@@ -133,19 +117,16 @@ function applyPreset(state, name) {
         s.animations.workspaces.speed = 6
         s.animations.workspaces.bezier = "easeInOutCubic"
     } else if (name === "Instant") {
-        for (var leaf in base.animations) base.animations[leaf].enabled = false
-        s.animations = base.animations
+        for (var leaf in s.animations) s.animations[leaf].enabled = false
     }
     return s
 }
 
-function scaled(anims, factor) {
-    var out = JSON.parse(JSON.stringify(anims))
+function scaleSpeeds(out, factor) {
     for (var leaf in out) {
         if (out[leaf].speed !== undefined)
             out[leaf].speed = clampSpeed(round2(out[leaf].speed * factor))
     }
-    return out
 }
 
 function round2(v) { return Math.round(v * 100) / 100 }
@@ -154,19 +135,14 @@ function clampSpeed(v) { return Math.min(SPEED_MAX, Math.max(SPEED_MIN, v)) }
 
 // --------------------------------------------------------- preset labels
 
-// One-click vibes. preset refers to a presetNames() entry.
+// The displayed names are also the preset identifiers.
 var VIBES = [
-    { id: "Instant",  name: "Instant",  desc: "No animation; windows appear immediately." },
-    { id: "Snappy",   name: "Snappy",   desc: "Quick and minimal. For getting things done." },
-    { id: "Balanced", name: "Balanced", desc: "The Omarchy default. Gentle and clear." },
-    { id: "Smooth",   name: "Smooth",   desc: "Slower and softer, almost cinematic." },
-    { id: "Playful",  name: "Playful",  desc: "Bouncy slides and big pops. Shows off." }
+    { id: "Instant",  name: "Instant",  desc: "No animations" },
+    { id: "Snappy",   name: "Snappy",   desc: "Quick transitions" },
+    { id: "Balanced", name: "Balanced", desc: "Omarchy defaults" },
+    { id: "Smooth",   name: "Smooth",   desc: "Slower slides" },
+    { id: "Playful",  name: "Playful",  desc: "Vertical slides" }
 ]
-
-var VIBE_PRESET = {
-    "Instant": "Instant", "Snappy": "Snappy", "Balanced": "Omarchy stock",
-    "Smooth": "Butter", "Playful": "Dramatic"
-}
 
 // Simple-mode sections: plain names, curated leaves (global and fadeSwitch
 // stay advanced-only. A master multiplier and niche toggle confuse more
@@ -249,14 +225,21 @@ function speedWord(v) {
     return "Slow"
 }
 
-// Which vibe (if any) the current animations match. rev is a change
-// counter passed in so QML bindings re-evaluate after in-place mutations.
-function currentVibe(state, rev) {
-    void rev
-    var cur = JSON.stringify(state.animations)
+// Compare the settings themselves. Lua omits blank styles and JSON key order varies.
+function sameAnimations(a, b) {
+    for (var i = 0; i < LEAVES.length; i++) {
+        var key = LEAVES[i].leaf
+        var x = a[key], y = b[key]
+        if (!x || !y || x.enabled !== y.enabled || x.speed !== y.speed
+            || x.bezier !== y.bezier || (x.style || "") !== (y.style || "")) return false
+    }
+    return true
+}
+
+function currentVibe(state) {
     for (var i = 0; i < VIBES.length; i++) {
-        var probe = applyPreset(cloneState(state), VIBE_PRESET[VIBES[i].id])
-        if (JSON.stringify(probe.animations) === cur) return VIBES[i].id
+        var id = VIBES[i].id
+        if (sameAnimations(state.animations, applyPreset(state, id).animations)) return id
     }
     return ""
 }

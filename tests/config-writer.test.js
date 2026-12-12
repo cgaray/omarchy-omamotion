@@ -135,6 +135,21 @@ const utf8 = '-- héllo →\nhl.animation({ leaf = "windowsIn" })\n'
 assert.strictEqual(run("install", file("utf8.lua"), bytes(utf8), utf8).status, 0)
 assert.strictEqual(fs.readFileSync(file("utf8.lua"), "utf8"), utf8)
 
+// The file may change while either picker is open, even at the same length.
+const live = file("edited.lua")
+fs.writeFileSync(live, "newer")
+fs.writeFileSync(live + ".omamotion.bak", "prior")
+assert.strictEqual(run("checked", live, bytes(utf8), utf8 + "older").status, 26)
+assert.strictEqual(fs.readFileSync(live, "utf8"), "newer")
+assert.strictEqual(fs.readFileSync(live + ".omamotion.bak", "utf8"), "prior")
+assert.strictEqual(run("checked", live, bytes(utf8), utf8 + "newer").status, 0)
+assert.strictEqual(fs.readFileSync(live, "utf8"), utf8)
+assert.strictEqual(run("checked", live, 0, utf8).status, 0)
+assert.strictEqual(fs.readFileSync(live, "utf8"), "")
+fs.writeFileSync(live + ".omamotion.bak", "x".repeat(1048577))
+assert.notStrictEqual(run("restore", live, 0).status, 0)
+assert.strictEqual(fs.readFileSync(live, "utf8"), "")
+
 // No staging files are left behind by any of the above.
 assert.deepStrictEqual(fs.readdirSync(work).filter((n) => n.startsWith(".omamotion.")), [])
 

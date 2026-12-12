@@ -1,26 +1,11 @@
 .pragma library
+.import "MotionState.js" as MotionState
 
 // Custom presets are user data, not executable configuration. Keep the file
 // small and reject malformed state before it reaches the editor or Lua writer.
 var MAX_FILE_CHARS = 65536
 var MAX_PRESETS = 32
 var MAX_NAME_CHARS = 48
-var LEAF_FAMILIES = {
-    global: "global", border: "fade", windows: "windows", windowsIn: "windows",
-    windowsOut: "windows", fadeIn: "fade", fadeOut: "fade", fade: "fade",
-    fadeSwitch: "fadeSwitch", layers: "windows", layersIn: "layers",
-    layersOut: "layers", fadeLayersIn: "fade", fadeLayersOut: "fade",
-    workspaces: "workspaces"
-}
-var STYLES = {
-    global: [""], fade: [""], fadeSwitch: [""],
-    windows: ["", "fade", "slide", "slide left", "slide right", "slide top", "slide bottom",
-              "slide next", "slide prev", "slide center", "slidevert", "popin 60%", "popin 70%",
-              "popin 80%", "popin 87%", "popin 95%", "slide fade", "popin 80% fade"],
-    layers: ["", "fade", "slide", "slide fade", "popin 80%", "popin 80% fade"],
-    workspaces: ["", "fade", "slide", "slidevert", "swipe"]
-}
-
 // Preset names are user-authored strings that reach QML text properties.
 // Anywhere we own the Text item we set textFormat: Text.PlainText; this is
 // for the places we do not own it (bar tooltips, Button labels), where Qt
@@ -80,19 +65,17 @@ function validState(state) {
     var leaves = Object.keys(state.animations)
     if (leaves.length === 0 || leaves.length > 64) return false
     for (var j = 0; j < leaves.length; j++) {
-        // has(), not truthiness: LEAF_FAMILIES["constructor"] is inherited
-        // and truthy, which let an unknown leaf through this check.
-        if (!has(LEAF_FAMILIES, leaves[j])) return false
+        var meta = MotionState.leafMeta(leaves[j])
+        if (!meta) return false
         var entry = state.animations[leaves[j]]
         if (!entry || typeof entry.enabled !== "boolean") return false
         if (entry.speed !== undefined
-            && (!isFiniteNumber(entry.speed) || entry.speed < 0.2 || entry.speed > 12)) return false
+            && (!isFiniteNumber(entry.speed) || entry.speed < MotionState.SPEED_MIN || entry.speed > MotionState.SPEED_MAX)) return false
         if (entry.bezier !== undefined
             && (typeof entry.bezier !== "string"
                 || (entry.bezier !== "default" && !has(state.curves, entry.bezier)))) return false
         if (entry.style !== undefined) {
-            var family = LEAF_FAMILIES[leaves[j]]
-            var styles = has(STYLES, family) ? STYLES[family] : [""]
+            var styles = MotionState.stylesFor(meta.family)
             if (typeof entry.style !== "string" || styles.indexOf(entry.style) === -1) return false
         }
     }
@@ -147,7 +130,7 @@ function upsert(presets, name, state) {
         if (next.length >= MAX_PRESETS) return { ok: false, error: "At most 32 custom presets are supported" }
         next.push({ name: cleanName, state: snapshot })
     }
-    var text = JSON.stringify(next, null, 2)
+    var text = JSON.stringify(next)
     if (text.length > MAX_FILE_CHARS) return { ok: false, error: "Preset file would exceed 64 KiB" }
     return { ok: true, presets: next, text: text }
 }

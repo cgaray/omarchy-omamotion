@@ -3,6 +3,7 @@ import QtQuick.Controls
 import Quickshell
 import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 import "MotionState.js" as MotionState
 import "LuaConfig.js" as LuaConfig
@@ -18,159 +19,55 @@ Panel {
     manageIpc: true
 
     property string fileText: ""
-    property string activeVibe: ""
-    property string hoveredVibe: ""
+    property var state: null
+    property var customPresets: []
     property var hoveredPreset: null
     property real previewProgress: 0
-    property var customPresets: []
-    property int customPresetRev: 0
-    property string pendingConfigText: ""
-    property string pendingVibe: ""
-    property bool configLocked: false      // oversized/unsafe file: never rewrite it
+    property string saveStatus: "Loading settings…"
 
     implicitWidth: button.implicitWidth
     implicitHeight: button.implicitHeight
 
-    function normalizeParsed(parsed) {
-        var s = MotionState.defaultState()
-        var name
-        // Curve names read from looknfeel.lua are shown as Button labels and
-        // written back into the Lua block. Keep them to the token charset so
-        // neither path has to deal with markup or quotes.
-        for (name in parsed.curves)
-            if (PresetStore.validToken(name)) s.curves[name] = parsed.curves[name]
-        for (var leaf in parsed.animations) {
-            var t = parsed.animations[leaf]
-            var entry = { enabled: !!t.enabled }
-            if (typeof t.speed === "number") entry.speed = t.speed
-            if (typeof t.bezier === "string"
-                && (t.bezier === "default" || s.curves[t.bezier])) entry.bezier = t.bezier
-            entry.style = typeof t.style === "string" ? t.style : ""
-            s.animations[leaf] = entry
-        }
-        return s
+    // Each row holds the exact state that both hover and click will use.
+    readonly property var items: {
+        var rows = []
+        for (var vibe of MotionState.VIBES)
+            rows.push({ name: vibe.name, desc: vibe.desc,
+                        state: MotionState.applyPreset(state || MotionState.defaultState(), vibe.id) })
+        for (var custom of customPresets)
+            rows.push({ name: custom.name, desc: "Saved preset", state: custom.state })
+        return rows
     }
-
-    function reloadState(ok, text) {
-        // Anything the guarded reader refused — symlink, fifo, unreadable —
-        // leaves presets disabled rather than acted on.
-        if (!ok) {
-            fileText = ""
-            configLocked = true
-            activeVibe = ""
-            return
-        }
-        var result = LuaConfig.readState(text)
-        // A file this large is not a looknfeel.lua we should be parsing, let
-        // alone rewriting. Applying presets stays disabled until it shrinks.
-        if (result.oversize) {
-            fileText = ""
-            configLocked = true
-            activeVibe = ""
-            return
-        }
-        configLocked = false
-        fileText = text
-        if (!result.found || result.error) {
-            activeVibe = "Balanced"
-            return
-        }
-        var current = normalizeParsed(result.state)
-        activeVibe = MotionState.currentVibe(current, 0)
-        if (activeVibe !== "") return
-        for (var i = 0; i < customPresets.length; i++) {
-            if (customPresets[i].state
-                && JSON.stringify(customPresets[i].state.animations) === JSON.stringify(current.animations)) {
-                activeVibe = customPresets[i].name
-                return
-            }
-        }
+    readonly property int activeIndex: {
+        if (!state) return -1
+        var current = LuaConfig.generateBody(state)
+        for (var i = 0; i < items.length; i++)
+            if (current === LuaConfig.generateBody(items[i].state)) return i
+        return -1
     }
-
-    // The bar only reads presets; migration of the legacy path is the
-    // studio's job, so a stale legacy file is not acted on from here.
-    function loadCustomPresets(ok, text) {
-        var result = ok ? PresetStore.parse(text) : { ok: false, presets: [] }
-        customPresets = result.ok ? result.presets : []
-        customPresetRev++
-    }
-
-    function presetItems() {
-        var items = []
-        for (var i = 0; i < MotionState.VIBES.length; i++) {
-            var vibe = MotionState.VIBES[i]
-            items.push({ id: vibe.id, name: vibe.name, desc: vibe.desc, builtin: true })
-        }
-        for (var j = 0; j < customPresets.length; j++) {
-            var custom = customPresets[j]
-            if (custom && custom.name && custom.state)
-                items.push({ id: "custom-" + j, name: custom.name, desc: "Saved custom setup", builtin: false, state: custom.state })
-        }
-        return items
-    }
-
-    function previewState() {
+    readonly property string activeVibe: activeIndex < 0 ? "" : items[activeIndex].name
+    readonly property var previewEntry: {
         if (!hoveredPreset) return null
-        return hoveredPreset.builtin
-            ? MotionState.applyPreset(MotionState.defaultState(), MotionState.VIBE_PRESET[hoveredPreset.id])
-            : hoveredPreset.state
+        var a = hoveredPreset.state.animations
+        return a.workspaces && a.workspaces.enabled ? a.workspaces : a.windowsIn
+    }
+    readonly property var easing: {
+        var curve = previewEntry && hoveredPreset.state.curves[previewEntry.bezier]
+            || MotionState.STOCK_CURVES.easeOutQuint
+        return BezierLib.fromPoints(curve.p1, curve.p2)
     }
 
-    function previewEntry() {
-        var s = previewState()
-        if (!s || !s.animations) return null
-        return s.animations.workspaces && s.animations.workspaces.enabled
-            ? s.animations.workspaces : s.animations.windowsIn
-    }
-
-    // Both apply paths hand the new file to SafeFile, which stages it and
-    // renames it into place; fileText only advances once that succeeds.
-    function commitConfig(nextText, nextVibe) {
-        pendingConfigText = nextText
-        pendingVibe = nextVibe
-        configWriter.write(nextText)
-        root.close()
-    }
-
-    function onConfigWritten(ok) {
-        if (!ok) {
-            configWriter.read()
-            return
-        }
-        fileText = pendingConfigText
-        activeVibe = pendingVibe
-    }
-
-    function applyVibe(id) {
-        if (configLocked) return
-        var result = LuaConfig.readState(fileText)
-        var state = result.found && !result.error
-            ? normalizeParsed(result.state)
-            : MotionState.defaultState()
-        var nextState = MotionState.applyPreset(state, MotionState.VIBE_PRESET[id])
-        commitConfig(LuaConfig.applyToText(
-            fileText,
-            LuaConfig.generateBody(nextState, MotionState.LEAVES.map(function (m) { return m.leaf }))
-        ), id)
-    }
-
-    function applyCustomPreset(item) {
-        if (configLocked) return
-        var result = LuaConfig.readState(fileText)
-        var state = result.found && !result.error
-            ? normalizeParsed(result.state) : MotionState.defaultState()
-        if (!item.state || !item.state.animations) return
-        state.animations = JSON.parse(JSON.stringify(item.state.animations))
-        if (item.state.curves) state.curves = JSON.parse(JSON.stringify(item.state.curves))
-        commitConfig(LuaConfig.applyToText(
-            fileText,
-            LuaConfig.generateBody(state, MotionState.LEAVES.map(function (m) { return m.leaf }))
-        ), item.name)
+    function reloadState(ok, text, message) {
+        var result = ok ? LuaConfig.readState(text) : { error: message }
+        saveStatus = result.error
+        fileText = saveStatus ? "" : text
+        state = saveStatus ? null : result.state || MotionState.defaultState()
     }
 
     function applyItem(item) {
-        if (item.builtin) applyVibe(item.id)
-        else applyCustomPreset(item)
+        if (!state || configWriter.busy) return
+        saveStatus = "Saving…"
+        configWriter.write(LuaConfig.applyToText(fileText, LuaConfig.generateBody(item.state)))
     }
 
     function openStudio() {
@@ -178,27 +75,13 @@ Panel {
         root.close()
     }
 
-    function previewDuration() {
-        var entry = previewEntry()
-        return entry && entry.speed !== undefined ? Math.max(140, entry.speed * 100) : 480
-    }
-
-    function previewEasing() {
-        var s = previewState()
-        var entry = previewEntry()
-        var curves = s && s.curves ? s.curves : {}
-        var curve = entry && curves[entry.bezier]
-            ? curves[entry.bezier] : { p1: [0.23, 1], p2: [0.32, 1] }
-        return BezierLib.fromPoints(curve.p1, curve.p2)
-    }
-
     Timer {
         id: previewTimer
         interval: 16
         repeat: true
-        running: root.opened && root.hoveredVibe !== ""
+        running: root.opened && root.hoveredPreset !== null
         onTriggered: {
-            root.previewProgress += interval / root.previewDuration()
+            root.previewProgress += interval / (root.previewEntry && root.previewEntry.speed ? Math.max(140, root.previewEntry.speed * 100) : 480)
             if (root.previewProgress >= 1) root.previewProgress = 0
             previewCanvas.requestPaint()
         }
@@ -209,14 +92,26 @@ Panel {
     // helper, on startup, when the picker opens, and after a failed write.
     SafeFile {
         id: configWriter
+        checkChanges: true
         path: Quickshell.env("HOME") + "/.config/hypr/looknfeel.lua"
-        onLoaded: function (ok, text, message) { root.reloadState(ok, text) }
-        onWritten: function (ok, message) { root.onConfigWritten(ok) }
+        onLoaded: function (ok, text, message) { root.reloadState(ok, text, message) }
+        onWritten: function (ok, message) {
+            if (ok) {
+                root.reloadState(true, configWriter.readText, "")
+                root.close()
+            } else {
+                root.state = null
+                root.saveStatus = message
+            }
+        }
     }
 
     Component.onCompleted: { configWriter.read(); presetFile.read() }
     onOpenedChanged: {
+        hoveredPreset = null
         if (!root.opened) return
+        state = null
+        saveStatus = "Loading settings…"
         configWriter.read()
         presetFile.read()
     }
@@ -226,7 +121,10 @@ Panel {
     SafeFile {
         id: presetFile
         path: Quickshell.env("HOME") + "/.config/omarchy/plugins/io.github.cgaray.omamotion/presets.json"
-        onLoaded: function (ok, text, message) { root.loadCustomPresets(ok, text) }
+        onLoaded: function (ok, text, message) {
+            var result = ok ? PresetStore.parse(text) : null
+            root.customPresets = result && result.ok ? result.presets : []
+        }
     }
 
     Component {
@@ -244,7 +142,7 @@ Panel {
                     var w = width
                     var h = height
                     var stroke = button.foreground
-                    var accent = Color.accent
+                    var accent = Commons.Color.accent
 
                     ctx.clearRect(0, 0, w, h)
                     ctx.lineCap = "round"
@@ -309,8 +207,8 @@ Panel {
             spacing: Style.space(2)
 
             Text {
-                text: "Motion feel"
-                color: Color.foreground
+                text: "Motion"
+                color: Commons.Color.foreground
                 font.family: Style.font.family
                 font.pixelSize: Style.font.heading
                 font.weight: Font.DemiBold
@@ -318,10 +216,10 @@ Panel {
             Text {
                 width: parent.width
                 textFormat: Text.PlainText
-                text: root.configLocked
-                    ? "looknfeel.lua is over 1 MiB — presets are disabled."
-                    : "Choose how your desktop moves."
-                color: Color.muted
+                text: root.saveStatus
+                visible: text !== ""
+                wrapMode: Text.WordWrap
+                color: Commons.Color.muted
                 font.family: Style.font.family
                 font.pixelSize: Style.font.caption
             }
@@ -347,73 +245,73 @@ Panel {
                         spacing: Style.space(2)
 
                         Repeater {
-                            model: { var rev = root.customPresetRev; return root.presetItems() }
+                            model: root.items
 
                             delegate: Rectangle {
                                 required property var modelData
+                                required property int index
                                 width: presetColumn.width
-                            height: presetText.implicitHeight + Style.space(4)
-                            radius: 6
-                            color: hover.containsMouse
-                                ? Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.08)
-                                : "transparent"
-                            border.width: root.activeVibe === modelData.name ? 2 : 1
-                            border.color: root.activeVibe === modelData.name
-                                ? Color.accent
-                                : Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.22)
+                                height: presetText.implicitHeight + Style.space(4)
+                                radius: 6
+                                color: hover.containsMouse
+                                    ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.08)
+                                    : "transparent"
+                                border.width: root.activeIndex === index ? 2 : 1
+                                border.color: root.activeIndex === index
+                                    ? Commons.Color.accent
+                                    : Qt.rgba(Commons.Color.foreground.r, Commons.Color.foreground.g, Commons.Color.foreground.b, 0.22)
 
-                            MouseArea {
-                                id: hover
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                cursorShape: Qt.PointingHandCursor
-                                onEntered: {
-                                    root.hoveredVibe = modelData.id
-                                    root.hoveredPreset = modelData
-                                    root.previewProgress = 0
-                                    previewTimer.restart()
-                                    previewCanvas.requestPaint()
+                                MouseArea {
+                                    id: hover
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onEntered: {
+                                        root.hoveredPreset = modelData
+                                        root.previewProgress = 0
+                                        previewTimer.restart()
+                                        previewCanvas.requestPaint()
+                                    }
+                                    onExited: {
+                                        if (root.hoveredPreset !== modelData) return
+                                        previewTimer.stop()
+                                        root.hoveredPreset = null
+                                        previewCanvas.requestPaint()
+                                    }
+                                    enabled: !!root.state && !configWriter.busy
+                                    onClicked: root.applyItem(modelData)
                                 }
-                                onExited: {
-                                    if (root.hoveredVibe !== modelData.id) return
-                                    previewTimer.stop()
-                                    root.hoveredVibe = ""
-                                    root.hoveredPreset = null
-                                    previewCanvas.requestPaint()
-                                }
-                        onClicked: root.applyItem(modelData)
-                            }
 
-                            Column {
-                                id: presetText
-                                anchors.left: parent.left
-                                anchors.right: parent.right
-                                anchors.margins: Style.space(3)
-                                anchors.verticalCenter: parent.verticalCenter
-                                spacing: Style.space(1)
+                                Column {
+                                    id: presetText
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.margins: Style.space(3)
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    spacing: Style.space(1)
 
-                                Text {
-                                    text: modelData.name
-                                    // Saved preset names come from presets.json;
-                                    // AutoText would sniff them as rich text.
-                                    textFormat: Text.PlainText
-                                    elide: Text.ElideRight
-                                    width: parent.width
-                                    color: root.activeVibe === modelData.name ? Color.accent : Color.foreground
-                                    font.family: Style.font.family
-                                    font.pixelSize: Style.font.body
-                                    font.weight: Font.DemiBold
+                                    Text {
+                                        text: modelData.name
+                                        // Saved preset names come from presets.json;
+                                        // AutoText would sniff them as rich text.
+                                        textFormat: Text.PlainText
+                                        elide: Text.ElideRight
+                                        width: parent.width
+                                        color: root.activeIndex === index ? Commons.Color.accent : Commons.Color.foreground
+                                        font.family: Style.font.family
+                                        font.pixelSize: Style.font.body
+                                        font.weight: Font.DemiBold
+                                    }
+                                    Text {
+                                        width: parent.width
+                                        text: modelData.desc
+                                        textFormat: Text.PlainText
+                                        color: Commons.Color.muted
+                                        font.family: Style.font.family
+                                        font.pixelSize: Style.font.caption
+                                        wrapMode: Text.WordWrap
+                                    }
                                 }
-                                Text {
-                                    width: parent.width
-                                    text: modelData.desc
-                                    textFormat: Text.PlainText
-                                    color: Color.muted
-                                    font.family: Style.font.family
-                                    font.pixelSize: Style.font.caption
-                                    wrapMode: Text.WordWrap
-                                }
-                            }
                             }
                         }
                     }
@@ -425,6 +323,7 @@ Panel {
 
                     Canvas {
                         id: previewCanvas
+                        visible: !!root.hoveredPreset
                         anchors.fill: parent
 
                         onPaint: {
@@ -432,19 +331,19 @@ Panel {
                             var w = width
                             var h = height
                             var gap = Style.space(3)
-                            var previewStyle = root.previewEntry() && root.previewEntry().style
-                                ? root.previewEntry().style : ""
+                            var previewStyle = root.previewEntry && root.previewEntry.style
+                                ? root.previewEntry.style : ""
                             var vertical = previewStyle.indexOf("slidevert") !== -1
                             var workspaceWidth = vertical ? w : (w - gap) / 2
                             var workspaceHeight = vertical ? (h - gap) / 2 : h - Style.space(4)
-                            var eased = root.hoveredVibe === ""
+                            var eased = !root.hoveredPreset
                                 ? 0.5
-                                : (root.hoveredVibe === "Instant" ? 1 : root.previewEasing().at(root.previewProgress))
+                                : (!root.previewEntry || !root.previewEntry.enabled ? 1 : root.easing.at(root.previewProgress))
 
                             ctx.clearRect(0, 0, w, h)
                             ctx.lineWidth = 1
-                            ctx.strokeStyle = Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.2)
-                            ctx.fillStyle = Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.04)
+                            ctx.strokeStyle = Qt.rgba(Commons.Color.foreground.r, Commons.Color.foreground.g, Commons.Color.foreground.b, 0.2)
+                            ctx.fillStyle = Qt.rgba(Commons.Color.foreground.r, Commons.Color.foreground.g, Commons.Color.foreground.b, 0.04)
                             ctx.fillRect(0, 0, workspaceWidth, workspaceHeight)
                             ctx.strokeRect(0.5, 0.5, workspaceWidth - 1, workspaceHeight - 1)
                             if (vertical) {
@@ -455,7 +354,7 @@ Panel {
                                 ctx.strokeRect(workspaceWidth + gap + 0.5, 0.5, workspaceWidth - 1, workspaceHeight - 1)
                             }
 
-                            ctx.fillStyle = Color.muted
+                            ctx.fillStyle = Commons.Color.muted
                             ctx.font = Math.max(9, Style.font.caption) + "px sans-serif"
                             ctx.fillText("1", 5, 13)
                             if (vertical) ctx.fillText("2", 5, workspaceHeight + gap + 13)
@@ -470,8 +369,8 @@ Panel {
                             } else {
                                 x += (workspaceWidth + gap) * eased
                             }
-                            ctx.fillStyle = Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.24)
-                            ctx.strokeStyle = Color.accent
+                            ctx.fillStyle = Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.24)
+                            ctx.strokeStyle = Commons.Color.accent
                             ctx.fillRect(x, y, windowWidth, windowHeight)
                             ctx.strokeRect(x + 0.5, y + 0.5, windowWidth - 1, windowHeight - 1)
                         }
@@ -480,10 +379,10 @@ Panel {
                     Text {
                         anchors.centerIn: parent
                         text: "Hover a preset"
-                        color: Color.muted
+                        color: Commons.Color.muted
                         font.family: Style.font.family
                         font.pixelSize: Style.font.caption
-                        visible: root.hoveredVibe === ""
+                        visible: !root.hoveredPreset
                     }
                 }
             }

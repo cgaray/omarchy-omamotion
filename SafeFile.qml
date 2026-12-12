@@ -2,34 +2,9 @@ import QtQuick
 import Quickshell.Io
 import "LuaConfig.js" as LuaConfig
 
-// The only path by which OmaMotion touches any file on disk.
-//
-// Every file this plugin reads or writes -- the live Hyprland config, its
-// backup, the preset store, the legacy preset store, the launcher entry --
-// goes through one shell helper, so nothing is ever opened by something that
-// follows symlinks, blocks, or reads unbounded. FileView is not pointed at
-// any of them, because it loads before QML can check anything:
-//
-//   read     open with O_NOFOLLOW|O_NONBLOCK and read at most 17x64KiB, one
-//            block past the 1 MiB limit, so an oversized file reads back
-//            visibly over it instead of being silently truncated, a planted
-//            symlink is refused by the open, and a planted fifo cannot hang
-//            the shell. Nothing else ever opens the config -- FileView is not
-//            pointed at it, because FileView loads before QML can check.
-//   install  stage the new bytes in a sibling mktemp file, give it the live
-//            file's permission bits, verify the staged byte count, snapshot
-//            the file being replaced into <file>.omamotion.bak, then rename(2)
-//            the stage into place.
-//   probe    report whether a usable, non-symlinked backup exists.
-//   restore  put that snapshot back, through the same guarded read.
-//
-// Every read is bound to the descriptor it opened, so a swap between check
-// and use cannot redirect it. Every write lands by rename(2), which replaces
-// a symlink rather than writing through it -- including the backup, whose
-// path is predictable and therefore plantable. Nothing can leave a partial
-// file: either the rename happens and the file is complete, or it does not
-// and the file is untouched. A failed write leaves the backup alone, so an
-// aborted save never destroys the recovery point.
+// Bounded, no-follow reads and same-directory atomic replacement.
+// Checked writes compare the last read with the staged backup before
+// replacing either file. Another editor may have saved since we opened.
 QtObject {
     id: gate
 
@@ -39,13 +14,11 @@ QtObject {
     // Whether a write snapshots what it replaces. Off for files that are
     // regenerated rather than edited, so they leave no stray .bak behind.
     property bool keepBackup: true
+    property bool checkChanges: false
 
     // True while a helper run is in flight.
     property bool busy: false
 
-    // ok means the file on disk now holds exactly the bytes handed to
-    // write(). A write() issued while another is in flight is coalesced into
-    // the queued one, so these fire once per helper run, not once per call.
     signal written(bool ok, string message)
     signal restored(bool ok, string message)
     // text is the config's contents, already bounded by the helper.
@@ -54,8 +27,6 @@ QtObject {
 
     // Internal run bookkeeping.
     property string pendingText: ""
-    property string queuedText: ""
-    property bool hasQueued: false
     property string mode: "install"
 
     readonly property string helper: [
@@ -102,11 +73,13 @@ QtObject {
         "",
         "if [ \"$mode\" = restore ]; then",
         "  [ -e \"$backup\" ] || exit 14",
+        "  [ -f \"$backup\" ] || exit 16",
         "  rtmp=$(mktemp -- \"$dir/.omamotion.XXXXXX\") || exit 15",
         "  if ! readguarded \"$backup\" > \"$rtmp\"; then rm -f -- \"$rtmp\"; exit 16; fi",
+        "  [ \"$(stat -c %s -- \"$rtmp\")\" -le 1048576 ] || { rm -f -- \"$rtmp\"; exit 16; }",
         "  rbits=$(stat -c %a -- \"$backup\" 2>/dev/null) && chmod \"$rbits\" -- \"$rtmp\" 2>/dev/null",
         "  sync -- \"$rtmp\" 2>/dev/null || sync",
-        "  if ! mv -f -- \"$rtmp\" \"$target\"; then rm -f -- \"$rtmp\"; exit 17; fi",
+        "  if ! mv -fT -- \"$rtmp\" \"$target\"; then rm -f -- \"$rtmp\"; exit 17; fi",
         "  exit 0",
         "fi",
         "",
@@ -118,10 +91,16 @@ QtObject {
         "case $bits in ''|*[!0-7]*) bits= ;; esac",
         "if [ -n \"$bits\" ]; then chmod \"$bits\" -- \"$tmp\" 2>/dev/null; else chmod 644 -- \"$tmp\" 2>/dev/null; fi",
         "",
-        "if ! cat > \"$tmp\"; then rm -f -- \"$tmp\"; exit 20; fi",
+        "# Checked input is the new bytes followed by the previous file for cmp.",
+        "if [ \"$mode\" = checked ]; then",
+        "  [ -f \"$target\" ] || { rm -f -- \"$tmp\"; exit 26; }",
+        "  dd iflag=count_bytes count=\"$want\" bs=65536 status=none > \"$tmp\" || { rm -f -- \"$tmp\"; exit 20; }",
+        "else",
+        "  cat > \"$tmp\" || { rm -f -- \"$tmp\"; exit 20; }",
+        "fi",
         "sync -- \"$tmp\" 2>/dev/null || sync",
         "got=$(stat -c %s -- \"$tmp\" 2>/dev/null) || got=",
-        "if [ -n \"$got\" ] && [ \"$got\" != \"$want\" ]; then rm -f -- \"$tmp\"; exit 21; fi",
+        "if [ \"$got\" != \"$want\" ]; then rm -f -- \"$tmp\"; exit 21; fi",
         "",
         "# Snapshot only once the stage is complete and verified, so an aborted write",
         "# never destroys the recovery point. mktemp is O_EXCL so the snapshot cannot",
@@ -130,10 +109,13 @@ QtObject {
         "if [ \"$keepbak\" = 1 ] && [ -f \"$target\" ]; then",
         "  btmp=$(mktemp -- \"$dir/.omamotion.XXXXXX\") || { rm -f -- \"$tmp\"; exit 18; }",
         "  if ! readguarded \"$target\" > \"$btmp\"; then rm -f -- \"$tmp\" \"$btmp\"; exit 19; fi",
+        "  if [ \"$mode\" = checked ] && ! cmp -s -- \"$btmp\" -; then",
+        "    rm -f -- \"$tmp\" \"$btmp\"; exit 26",
+        "  fi",
         "  [ -n \"$bits\" ] && chmod \"$bits\" -- \"$btmp\" 2>/dev/null",
-        "  if ! mv -f -- \"$btmp\" \"$backup\"; then rm -f -- \"$tmp\" \"$btmp\"; exit 19; fi",
+        "  if ! mv -fT -- \"$btmp\" \"$backup\"; then rm -f -- \"$tmp\" \"$btmp\"; exit 19; fi",
         "fi",
-        "if ! mv -f -- \"$tmp\" \"$target\"; then rm -f -- \"$tmp\"; exit 22; fi",
+        "if ! mv -fT -- \"$tmp\" \"$target\"; then rm -f -- \"$tmp\"; exit 22; fi",
         "sync -- \"$dir\" 2>/dev/null",
         "exit 0"
     ].join("\n")
@@ -149,6 +131,7 @@ QtObject {
         if (code === 21) return "staged file was incomplete — original left untouched"
         if (code === 23) return "config could not be read safely"
         if (code === 24) return "config file not found"
+        if (code === 26) return "File changed on disk. Reopen to load it."
         if (code === 25) return "backup path is a symlink — refusing to follow it"
         if (code === 16 || code === 17 || code === 22) return "could not install the new file"
         return "config helper failed (" + code + ")"
@@ -203,14 +186,13 @@ QtObject {
             return
         }
         if (busy) {
-            queuedText = String(text)
-            hasQueued = true
+            gate.written(false, "write already in progress")
             return
         }
         pendingText = String(text)
-        mode = "install"
+        mode = checkChanges ? "checked" : "install"
         busy = true
-        proc.command = command("install", LuaConfig.utf8Length(pendingText))
+        proc.command = command(mode, LuaConfig.utf8Length(pendingText))
         // onStarted clears this to signal EOF, which also drops the binding,
         // so every run re-arms stdin before it launches.
         proc.stdinEnabled = true
@@ -234,15 +216,11 @@ QtObject {
     function finish(code) {
         var wasRestore = mode === "restore"
         var ok = code === 0
+        if (ok && !wasRestore) readText = pendingText
         busy = false
         pendingText = ""
         if (wasRestore) gate.restored(ok, ok ? "" : describe(code))
         else gate.written(ok, ok ? "" : describe(code))
-        if (!hasQueued) return
-        hasQueued = false
-        var next = queuedText
-        queuedText = ""
-        write(next)
     }
 
     // ---- processes --------------------------------------------------------
@@ -252,7 +230,8 @@ QtObject {
         stdinEnabled: false     // re-armed per run by write()/restore()
         onStarted: {
             // proc.write() is Process's stdin, not gate.write() above.
-            if (gate.mode === "install") proc.write(gate.pendingText)
+            if (gate.mode === "checked") proc.write(gate.pendingText + gate.readText)
+            else if (gate.mode === "install") proc.write(gate.pendingText)
             proc.stdinEnabled = false      // EOF: the helper's `cat` returns
         }
         onExited: function (exitCode, exitStatus) {

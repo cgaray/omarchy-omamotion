@@ -4,6 +4,7 @@ import QtQuick.Layouts
 import Quickshell
 import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 import "MotionState.js" as MotionState
 import "LuaConfig.js" as LuaConfig
@@ -20,9 +21,11 @@ Item {
 
     function open(payloadJson) {
         closingFromHost = false
+        lockReason = "Loading settings…"
         window.visible = true
         configWriter.read()
         configWriter.probe()
+        presetsReady = false
         presetFile.read()
         focusScope.forceActiveFocus()
     }
@@ -44,27 +47,25 @@ Item {
     property var state: MotionState.defaultState()
     property string selectedLeaf: "windowsIn"
     property string activeCurve: "easeOutQuint"
-    property bool blockOnDisk: false
     property string statusText: ""
     property string fileText: ""
     property bool advancedMode: false
     property string customPresetName: ""
     property var customPresets: []
-    property string pendingConfigText: ""
+    property bool presetsReady: false
     property bool pendingRemoval: false
-    property bool configLocked: false      // oversized/unsafe file: never rewrite it
+    readonly property bool configLocked: lockReason !== ""
     property string lockReason: ""
     property bool backupAvailable: false
     property string hoveredVibe: ""
-    property int stateRev: 0            // bumped on in-place mutations so
-                                        // vibe-highlight bindings re-evaluate
+    property bool editingCurves: false
 
     readonly property var previewState: hoveredVibe === ""
         ? state
-        : MotionState.applyPreset(MotionState.defaultState(), MotionState.VIBE_PRESET[hoveredVibe])
+        : MotionState.applyPreset(state, hoveredVibe)
 
-    function leafOrder() {
-        return MotionState.LEAVES.map(function (m) { return m.leaf })
+    readonly property string activeVibe: {
+        return configLocked ? "" : MotionState.currentVibe(state)
     }
 
     // ---- persistence --------------------------------------------------------
@@ -77,6 +78,7 @@ Item {
 
     SafeFile {
         id: configWriter
+        checkChanges: true
         path: root.configPath
         onLoaded: function (ok, text, message) { root.ingestDisk(ok, text, message) }
         onWritten: function (ok, message) { root.onConfigWritten(ok, message) }
@@ -100,31 +102,30 @@ Item {
     }
 
     function loadCustomPresets(ok, text) {
-        if (!ok) {
-            root.customPresets = []
-            legacyPresetFile.read()      // nothing usable here; try the old path
-            return
-        }
         var result = PresetStore.parse(text)
-        root.customPresets = result.ok ? result.presets : []
-        if (!result.ok) root.statusText = result.error
-        if (result.ok && result.presets.length === 0) legacyPresetFile.read()
+        presetsReady = (ok || presetFile.readCode === 24) && result.ok
+        customPresets = result.presets
+        if (!presetsReady) statusText = result.error || "Could not read presets"
+        else if (!customPresets.length) legacyPresetFile.read()
     }
 
     function migrateLegacyPresets(ok, text) {
         if (!ok || customPresets.length > 0) return
         var result = PresetStore.parse(text)
         if (!result.ok || result.presets.length === 0) return
-        root.customPresets = result.presets
-        presetFile.write(JSON.stringify(result.presets, null, 2))
-        root.statusText = "Migrated saved presets"
+        presetFile.write(JSON.stringify(result.presets))
     }
 
     function onPresetWritten(ok, message) {
+        if (ok) {
+            customPresets = PresetStore.parse(presetFile.readText).presets
+            customPresetName = ""
+        }
         statusText = ok ? "Preset saved" : "Preset could not be written — " + message
     }
 
     function saveCustomPreset() {
+        if (!presetsReady || presetFile.busy || configLocked) return
         var name = customPresetName.trim()
         if (name === "") {
             statusText = "Enter a name for this preset"
@@ -135,15 +136,14 @@ Item {
             statusText = result.error
             return
         }
+        statusText = "Saving preset…"
         presetFile.write(result.text)
-        customPresets = result.presets
-        customPresetName = ""
-        statusText = "Saving preset..."
     }
 
     function markChanged(label) {
+        if (configLocked) { statusText = lockReason; return }
         statusText = label ? label + " — unsaved" : "Unsaved"
-        stateRev++
+        root.stateChanged()
         saveTimer.restart()
     }
 
@@ -157,25 +157,26 @@ Item {
     // the bytes are down, so a refused or failed write leaves fileText
     // matching what is actually on disk.
     function saveNow() {
+        if (configWriter.busy) { saveTimer.restart(); return }
         if (root.configLocked) {
             root.statusText = root.lockReason
             return
         }
-        var body = LuaConfig.generateBody(root.state, root.leafOrder())
-        root.pendingConfigText = LuaConfig.applyToText(root.fileText, body)
+        var body = LuaConfig.generateBody(root.state)
+        var nextText = LuaConfig.applyToText(root.fileText, body)
         root.pendingRemoval = false
         root.statusText = "Saving..."
-        configWriter.write(root.pendingConfigText)
+        configWriter.write(nextText)
     }
 
     function onConfigWritten(ok, message) {
         if (!ok) {
-            root.statusText = "Could not save — " + message
-            configWriter.read()
+            saveTimer.stop()
+            root.lockReason = "Save failed — " + message
+            root.statusText = lockReason
             return
         }
-        root.fileText = root.pendingConfigText
-        root.blockOnDisk = !root.pendingRemoval
+        root.fileText = configWriter.readText
         root.statusText = root.pendingRemoval
             ? "Managed block removed — stock Omarchy motion restored"
             : "Saved — Hyprland applies live"
@@ -186,7 +187,7 @@ Item {
         root.statusText = ok
             ? "Restored looknfeel.lua from OmaMotion's backup"
             : "Could not restore — " + message
-        if (ok) configWriter.read()
+        if (ok) { lockReason = "Reloading settings…"; configWriter.read() }
     }
 
     function restoreBackup() {
@@ -196,64 +197,13 @@ Item {
     }
 
     function ingestDisk(ok, text, message) {
-        if (!ok) {
-            root.configLocked = true
-            root.lockReason = "~/.config/hypr/looknfeel.lua — " + message
-            root.fileText = ""
-            root.blockOnDisk = false
-            root.state = MotionState.defaultState()
-            root.statusText = root.lockReason
-            refreshEditor()
-            return
-        }
-        var res = LuaConfig.readState(text)
-        // Refuse to parse — or later rewrite — a file that is far larger than
-        // any real looknfeel.lua. Editing stays disabled until it shrinks.
-        if (res.oversize) {
-            root.fileText = ""
-            root.configLocked = true
-            root.lockReason = "~/.config/hypr/looknfeel.lua is over 1 MiB — OmaMotion will not modify it"
-            root.blockOnDisk = false
-            root.state = MotionState.defaultState()
-            root.statusText = root.lockReason
-            refreshEditor()
-            return
-        }
-        root.configLocked = false
-        root.lockReason = ""
-        root.fileText = text
-        root.blockOnDisk = res.found
-        if (!res.found) {
-            root.state = MotionState.defaultState()
-            root.statusText = "Stock Omarchy motion — no OmaMotion block yet"
-        } else if (res.error !== "") {
-            root.statusText = "Managed block unreadable — saving will rewrite it"
-            root.state = MotionState.defaultState()
-        } else {
-            root.state = normalizeParsed(res.state)
-            root.statusText = "Editing the OmaMotion block"
-        }
+        var result = ok ? LuaConfig.readState(text) : { error: message }
+        root.lockReason = result.error
+        root.fileText = configLocked ? "" : text
+        root.state = result.state || MotionState.defaultState()
+        root.statusText = lockReason || (result.found ? "Saved" : "Using desktop defaults")
+        if (!root.state.curves[activeCurve]) activeCurve = "easeOutQuint"
         refreshEditor()
-    }
-
-    function normalizeParsed(parsed) {
-        var s = MotionState.defaultState()
-        var name
-        // Curve names read from looknfeel.lua are shown as Button labels and
-        // written back into the Lua block. Keep them to the token charset so
-        // neither path has to deal with markup or quotes.
-        for (name in parsed.curves)
-            if (PresetStore.validToken(name)) s.curves[name] = parsed.curves[name]
-        for (var leaf in parsed.animations) {
-            var t = parsed.animations[leaf]
-            var entry = { enabled: !!t.enabled }
-            if (typeof t.speed === "number") entry.speed = t.speed
-            if (typeof t.bezier === "string"
-                && (t.bezier === "default" || s.curves[t.bezier])) entry.bezier = t.bezier
-            entry.style = typeof t.style === "string" ? t.style : ""
-            s.animations[leaf] = entry
-        }
-        return s
     }
 
     // ---- curve editor sync --------------------------------------------------
@@ -262,7 +212,6 @@ Item {
         if (!cv) return
         curveEditor.p1x = cv.p1[0]; curveEditor.p1y = cv.p1[1]
         curveEditor.p2x = cv.p2[0]; curveEditor.p2y = cv.p2[1]
-        curveChips.rebuild()
     }
 
     function round2(v) { return Math.round(v * 100) / 100 }
@@ -283,7 +232,8 @@ Item {
     function addCustomCurve() {
         var base = root.state.curves[root.activeCurve] || { p1: [0.23, 1], p2: [0.32, 1] }
         var wanted = newCurveName.text.trim().replace(/[^A-Za-z0-9_-]/g, "")
-        if (wanted === "") wanted = "custom"
+        if (Object.keys(state.curves).length >= 64) { statusText = "Curve limit reached"; return }
+        if (!PresetStore.validToken(wanted) || wanted === "default") wanted = "custom"
         var name = wanted, n = 2
         while (root.state.curves[name]) { name = wanted + n; n++ }
         root.state.curves[name] = { p1: base.p1.slice(), p2: base.p2.slice() }
@@ -292,7 +242,7 @@ Item {
     }
 
     function removeCustomCurve() {
-        if (MotionState.isEditableCurve(root.activeCurve)) return
+        if (MotionState.isEditableCurve(root.activeCurve) || curveUsage(root.activeCurve)) return
         delete root.state.curves[root.activeCurve]
         root.selectCurve("easeOutQuint")
         markChanged("Curve removed")
@@ -338,16 +288,18 @@ Item {
 
     // ---- presets / reset --------------------------------------------------------
     function applyPreset(name) {
+        if (configLocked || configWriter.busy) return
+        saveTimer.stop()
         root.state = MotionState.applyPreset(root.state, name)
         refreshEditor()
         saveNow()
-        statusText = "Preset applied — " + name
     }
 
     property bool confirmReset: false
     Timer { id: resetArm; interval: 3000; onTriggered: root.confirmReset = false }
 
     function resetAll() {
+        if (configWriter.busy) return
         if (root.configLocked) {
             statusText = root.lockReason
             return
@@ -359,13 +311,13 @@ Item {
         }
         confirmReset = false
         saveTimer.stop()          // a pending save must not resurrect the block
-        root.pendingConfigText = LuaConfig.applyToText(fileText, null)
+        var nextText = LuaConfig.applyToText(fileText, null)
         root.pendingRemoval = true
         state = MotionState.defaultState()
         selectCurve("easeOutQuint")
         selectedLeaf = "windowsIn"
         statusText = "Removing managed block..."
-        configWriter.write(root.pendingConfigText)
+        configWriter.write(nextText)
     }
 
     // ---- inline row component ----------------------------------------------------
@@ -387,9 +339,9 @@ Item {
         height: rowInner.height + Style.space(3)
         radius: 6
         color: mouse.containsMouse || previewing
-               ? Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.10)
+               ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.10)
                : "transparent"
-        Behavior on color { ColorAnimation { duration: 90 } }
+        Behavior on color { ColorAnimation { duration: Style.duration(90) } }
 
         MouseArea {
             id: mouse
@@ -431,7 +383,7 @@ Item {
                         return leafRow.previewing ? label + "  ◀" : label
                     }
                     elide: Text.ElideRight
-                    color: leafRow.previewing ? Color.accent : Color.foreground
+                    color: leafRow.previewing ? Commons.Color.accent : Commons.Color.foreground
                     font.family: Style.font.family
                     font.pixelSize: Style.font.bodySmall
                 }
@@ -447,7 +399,7 @@ Item {
                         text: leafRow.simple
                               ? MotionState.speedWord(root.entryVal(leafRow.leafName, "speed", 0))
                               : Number(root.entryVal(leafRow.leafName, "speed", 0)).toFixed(2)
-                        color: Color.muted
+                        color: Commons.Color.muted
                         font.family: Style.font.family
                         font.pixelSize: Style.font.caption
                         width: leafRow.simple ? 70 : 32
@@ -510,7 +462,7 @@ Item {
     FloatingWindow {
         id: window
         title: "OmaMotion — Hyprland motion studio"
-        color: Color.background
+        color: Commons.Color.background
         implicitWidth: 960
         implicitHeight: 620
         minimumSize: Qt.size(840, 500)
@@ -545,17 +497,10 @@ Item {
 
                     Text {
                         text: "OmaMotion"
-                        color: Color.foreground
+                        color: Commons.Color.foreground
                         font.family: Style.font.family
                         font.pixelSize: Style.font.heading
                         font.weight: Font.DemiBold
-                    }
-                    Text {
-                        Layout.alignment: Qt.AlignBaseline
-                        text: "motion studio"
-                        color: Color.muted
-                        font.family: Style.font.family
-                        font.pixelSize: Style.font.bodySmall
                     }
                     Item { Layout.fillWidth: true }
                     Button {
@@ -569,7 +514,8 @@ Item {
                         onClicked: root.advancedMode = true
                     }
                     Button {
-                        text: root.confirmReset ? "Really reset?" : "Reset all"
+                        enabled: !root.configLocked && !configWriter.busy
+                        text: root.confirmReset ? "Confirm reset" : "Reset all"
                         onClicked: root.resetAll()
                     }
                     // Recovery hatch: every write leaves the previous file in
@@ -579,28 +525,6 @@ Item {
                         visible: root.backupAvailable
                         enabled: !configWriter.busy
                         onClicked: root.restoreBackup()
-                    }
-                }
-
-                // Vibe cards ---------------------------------------------------
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    spacing: Style.space(1)
-
-                    Text {
-                        text: "How should your desktop feel?"
-                        color: Color.foreground
-                        font.family: Style.font.family
-                        font.pixelSize: Style.font.body
-                        font.weight: Font.DemiBold
-                    }
-                    Text {
-                        text: root.advancedMode
-                            ? "Choose a starting point, then tune every detail below."
-                            : "Choose one. You can change it any time from the bar."
-                        color: Color.muted
-                        font.family: Style.font.family
-                        font.pixelSize: Style.font.caption
                     }
                 }
 
@@ -615,27 +539,28 @@ Item {
                             id: vibeCard
 
                             required property var modelData
-                            readonly property bool active: MotionState.currentVibe(root.state, root.stateRev) === modelData.id
+                            readonly property bool active: root.activeVibe === modelData.id
 
                             Layout.fillWidth: true
-                            Layout.preferredHeight: vibeColumn.implicitHeight + Style.space(4)
+                            Layout.preferredWidth: 1
+                            Layout.preferredHeight: Style.font.body + Style.font.caption + Style.space(10)
                             radius: 8
                             color: mouse.containsMouse
-                                   ? Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.08)
+                                   ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.08)
                                    : "transparent"
                             border.width: active ? 2 : 1
-                            border.color: active ? Color.accent
-                                                 : Qt.rgba(Color.foreground.r, Color.foreground.g, Color.foreground.b, 0.25)
-                            Behavior on border.color { ColorAnimation { duration: 120 } }
+                            border.color: active ? Commons.Color.accent
+                                                 : Qt.rgba(Commons.Color.foreground.r, Commons.Color.foreground.g, Commons.Color.foreground.b, 0.25)
+                            Behavior on border.color { ColorAnimation { duration: Style.duration(120) } }
 
                             MouseArea {
                                 id: mouse
+                                enabled: !root.configLocked && !configWriter.busy
                                 anchors.fill: parent
                                 hoverEnabled: true
                                 cursorShape: Qt.PointingHandCursor
                                 onEntered: {
                                     root.hoveredVibe = vibeCard.modelData.id
-                                    root.selectedLeaf = "windowsIn"
                                     Qt.callLater(function() { previewStage.trigger("open") })
                                 }
                                 onExited: {
@@ -645,7 +570,7 @@ Item {
                                 }
                                 onClicked: {
                                     root.selectedLeaf = "windowsIn"
-                                    root.applyPreset(MotionState.VIBE_PRESET[vibeCard.modelData.id])
+                                    root.applyPreset(vibeCard.modelData.id)
                                 }
                             }
 
@@ -660,7 +585,7 @@ Item {
                                 Text {
                                     text: vibeCard.modelData.name
                                     textFormat: Text.PlainText
-                                    color: vibeCard.active ? Color.accent : Color.foreground
+                                    color: vibeCard.active ? Commons.Color.accent : Commons.Color.foreground
                                     font.family: Style.font.family
                                     font.pixelSize: Style.font.body
                                     font.weight: Font.DemiBold
@@ -669,10 +594,10 @@ Item {
                                     width: parent.width
                                     text: vibeCard.modelData.desc
                                     textFormat: Text.PlainText
-                                    color: Color.muted
+                                    color: Commons.Color.muted
                                     font.family: Style.font.family
                                     font.pixelSize: Style.font.caption
-                                    wrapMode: Text.WordWrap
+                                    elide: Text.ElideRight
                                 }
                             }
                         }
@@ -692,7 +617,8 @@ Item {
                         onAccepted: root.saveCustomPreset()
                     }
                     Button {
-                        text: "Save current preset"
+                        text: "Save preset"
+                        enabled: !presetFile.busy && root.presetsReady && !root.configLocked
                         onClicked: root.saveCustomPreset()
                     }
                     Text {
@@ -700,7 +626,7 @@ Item {
                         text: root.customPresets.length > 0
                             ? root.customPresets.length + " saved"
                             : "Saved presets appear in the bar"
-                        color: Color.muted
+                        color: Commons.Color.muted
                         font.family: Style.font.family
                         font.pixelSize: Style.font.caption
                         Layout.alignment: Qt.AlignVCenter
@@ -718,6 +644,7 @@ Item {
 
                     Flickable {
                         id: leafList
+                        enabled: !root.configLocked
                         Layout.preferredWidth: 400
                         Layout.fillHeight: true
                         Layout.minimumHeight: 0
@@ -770,39 +697,41 @@ Item {
                         Layout.minimumHeight: 0
                         spacing: Style.space(2)
 
-                        // Advanced-only: curve chips, editor, custom curves.
-                        ColumnLayout {
-                            Layout.fillWidth: true
+                        RowLayout {
                             visible: root.advancedMode
+                            Layout.fillWidth: true
+                            Button {
+                                text: "Preview"
+                                selected: !root.editingCurves
+                                onClicked: root.editingCurves = false
+                            }
+                            Button {
+                                text: "Curves"
+                                selected: root.editingCurves
+                                onClicked: root.editingCurves = true
+                            }
+                        }
+
+                        ColumnLayout {
+                            id: curveTools
+                            enabled: !root.configLocked
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            Layout.minimumWidth: 0
+                            visible: root.advancedMode && root.editingCurves
                             spacing: Style.space(2)
 
-                            Flow {
-                                id: curveChips
+                            Dropdown {
                                 Layout.fillWidth: true
-                                spacing: Style.space(2)
-
-                                property var model: []
-                                function rebuild() {
-                                    model = Object.keys(root.state.curves)
-                                }
-                                Component.onCompleted: rebuild()
-
-                                Repeater {
-                                    model: curveChips.model
-
-                                    delegate: Button {
-                                        required property string modelData
-                                        text: modelData
-                                        selected: root.activeCurve === modelData
-                                        onClicked: root.selectCurve(modelData)
-                                    }
-                                }
+                                options: Object.keys(root.state.curves)
+                                value: root.activeCurve
+                                onChanged: function(name) { root.selectCurve(name) }
                             }
 
                             CurveEditor {
                                 id: curveEditor
                                 Layout.fillWidth: true
-                                Layout.preferredHeight: 230
+                                Layout.fillHeight: true
                                 sweepMs: root.previewDurationHint()
                                 onEdited: root.commitCurve()
                             }
@@ -813,37 +742,23 @@ Item {
 
                                 TextField {
                                     id: newCurveName
-                                    Layout.preferredWidth: 200
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 60
                                     placeholderText: "new curve name"
                                     onAccepted: root.addCustomCurve()
                                 }
-                                Button { text: "Add as new"; onClicked: root.addCustomCurve() }
+                                Button { text: "Duplicate"; onClicked: root.addCustomCurve() }
                                 Button {
                                     text: "Delete"
-                                    enabled: !MotionState.isEditableCurve(root.activeCurve)
+                                    enabled: !MotionState.isEditableCurve(root.activeCurve) && !root.curveUsage(root.activeCurve)
                                     onClicked: root.removeCustomCurve()
-                                }
-                                Item { Layout.fillWidth: true }
-                                Text {
-                                    textFormat: Text.PlainText
-                                    text: root.activeCurve + " drives "
-                                          + root.curveUsage(root.activeCurve)
-                                          + (root.curveUsage(root.activeCurve) === 1 ? " leaf ·" : " leaves ·")
-                                          + " sweep ≈ " + Math.round(curveEditor.sweepMs) + " ms"
-                                    color: Color.muted
-                                    font.family: Style.font.family
-                                    font.pixelSize: Style.font.caption
                                 }
                             }
                         }
 
-                        PanelSeparator {
-                            Layout.fillWidth: true
-                            visible: root.advancedMode
-                        }
-
                         PreviewStage {
                             id: previewStage
+                            visible: !curveTools.visible
                             Layout.fillWidth: true
                             Layout.fillHeight: true
                             spec: ({
@@ -861,24 +776,15 @@ Item {
                     spacing: Style.space(3)
 
                     Text {
-                        Layout.preferredWidth: 520
+                        Layout.fillWidth: true
                         text: root.statusText
                         // Parser and preset errors quote text from the files
                         // they failed on, so never let Qt sniff this as HTML.
                         textFormat: Text.PlainText
-                        color: Color.muted
+                        color: Commons.Color.muted
                         font.family: Style.font.family
                         font.pixelSize: Style.font.caption
                         elide: Text.ElideRight
-                    }
-                    Item { Layout.fillWidth: true }
-                    Text {
-                        text: root.advancedMode
-                            ? "Esc closes · writes a fenced block in ~/.config/hypr/looknfeel.lua"
-                            : "Pick a vibe, or fine-tune below. Switch to Advanced for curves."
-                        color: Color.muted
-                        font.family: Style.font.family
-                        font.pixelSize: Style.font.caption
                     }
                 }
             }
