@@ -64,6 +64,23 @@ Canvas {
             ctx.beginPath(); ctx.moveTo(px(0), gy); ctx.lineTo(px(1), gy); ctx.stroke()
         }
 
+        // Start and end levels, which an overshooting curve crosses
+        ctx.strokeStyle = Qt.alpha(Commons.Color.foreground, 0.28)
+        ctx.beginPath(); ctx.moveTo(px(0), py(0)); ctx.lineTo(px(1), py(0)); ctx.stroke()
+        ctx.beginPath(); ctx.moveTo(px(0), py(1)); ctx.lineTo(px(1), py(1)); ctx.stroke()
+
+        // Area under the curve
+        ctx.fillStyle = Qt.alpha(Commons.Color.accent, 0.12)
+        ctx.beginPath()
+        ctx.moveTo(px(0), py(0))
+        for (var f = 0; f <= 64; f++) {
+            var fp = solver.sample(f / 64)
+            ctx.lineTo(px(fp.x), py(fp.y))
+        }
+        ctx.lineTo(px(1), py(0))
+        ctx.closePath()
+        ctx.fill()
+
         // Control arms
         ctx.strokeStyle = Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.45)
         ctx.lineWidth = 1.5
@@ -72,7 +89,7 @@ Canvas {
 
         // The curve
         ctx.strokeStyle = Commons.Color.accent
-        ctx.lineWidth = 2.5
+        ctx.lineWidth = 3
         ctx.beginPath()
         for (var s = 0; s <= 64; s++) {
             var pt = solver.sample(s / 64)
@@ -83,7 +100,7 @@ Canvas {
 
         // Tracer dot at current sweep progress
         var ty = solver.at(tracer.t)
-        ctx.fillStyle = Commons.Color.urgent
+        ctx.fillStyle = Commons.Color.accent
         ctx.beginPath()
         ctx.arc(px(tracer.t), py(ty), 5, 0, Math.PI * 2)
         ctx.fill()
@@ -94,16 +111,16 @@ Canvas {
 
         // Axis labels
         ctx.fillStyle = Qt.rgba(Commons.Color.foreground.r, Commons.Color.foreground.g, Commons.Color.foreground.b, 0.55)
-        ctx.font = "600 11px " + Style.font.family
+        ctx.font = '600 11px "' + Style.font.family + '"'
         ctx.fillText("0", px(0) - 3, py(0) + 14)
         ctx.fillText("t", px(1) - 4, py(0) + 14)
         ctx.fillText("1", px(0) - 12, py(1) + 4)
     }
 
     function drawHandle(ctx, hx, hy) {
-        ctx.fillStyle = Commons.Color.background
+        ctx.fillStyle = Commons.Color.foreground
         ctx.strokeStyle = Commons.Color.accent
-        ctx.lineWidth = 2
+        ctx.lineWidth = 3
         ctx.beginPath()
         ctx.arc(px(hx), py(hy), 7, 0, Math.PI * 2)
         ctx.fill()

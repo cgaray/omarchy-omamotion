@@ -43,9 +43,13 @@ omarchy plugin enable io.github.cgaray.omamotion right
 
 ## Editors
 
+Select a setting to see it acted out on a miniature desktop. **Slow motion**
+plays it at a fifth of its speed. Each preset card draws its motion as a curve:
+the wider the curve, the longer the motion. Hover over a card to play that preset.
+
 Simple mode uses labels such as Window opens, Panel fades out, Fast, and Slide.
-Advanced mode exposes every animation leaf, curve selection, raw style tokens,
-and custom curves. Switch between **Preview** and **Curves** in Advanced mode.
+Advanced mode exposes every animation leaf, durations in milliseconds, raw style
+tokens, and a curve editor beside the preview.
 
 Settings the editor does not offer itself, such as `popin 78%`, `slidefadevert
 20%` or the `specialWorkspace` leaf, are kept if the managed block or a preset
@@ -56,9 +60,9 @@ If animations are turned off in Hyprland, the studio and picker say so and offer
 **Enable animations**. This runs `omarchy toggle animations on`, which also lifts
 the toggle's hold on blur and shadows.
 
-The preview supports window and layer open, close, move, and layer modes. It
-also shows two workspace panes and uses stacked panes for vertical workspace
-styles. The preview is an approximation of the compositor.
+The preview follows Hyprland's rules for each style, so an opening window uses
+its size, opacity and neighbour animations together. It is still an
+approximation of the compositor.
 
 ## Custom Presets
 
@@ -66,8 +70,8 @@ Use **Save preset** in the studio. A preset contains the current
 animation state and curve library. The bar picker previews and applies saved
 presets.
 
-Choose a preset under **Manage saved presets** to delete it, or to rename it to
-the name typed in the preset name field.
+Saved presets appear beside the built-in ones in the studio. Hover over one to
+rename or delete it.
 
 Presets are stored as validated JSON in:
 

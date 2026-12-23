@@ -56,9 +56,8 @@ Item {
     readonly property bool configLocked: lockReason !== ""
     property string lockReason: ""
     property bool backupAvailable: false
-    property string hoveredVibe: ""
-    property bool editingCurves: false
-    property string selectedPreset: ""
+    // State of the preset under the pointer, played instead of the current one.
+    property var hoveredState: null
     // Leaves outside Omarchy's defaults, listed in Advanced mode. Kept apart
     // from state so that editing a value does not rebuild every row.
     property var extraLeaves: []
@@ -67,12 +66,44 @@ Item {
     // Shown instead of the usual status once the next load finishes.
     property string loadedNote: ""
 
-    readonly property var previewState: hoveredVibe === ""
-        ? state
-        : MotionState.applyPreset(state, hoveredVibe)
-
     readonly property string activeVibe: {
         return configLocked ? "" : MotionState.currentVibe(state)
+    }
+    readonly property var customBodies: presetFile.presets.map(function (p) {
+        return { name: p.name, body: LuaConfig.generateBody(MotionState.completed(p.state)) }
+    })
+    readonly property string activeCustom: {
+        if (configLocked || customBodies.length === 0) return ""
+        var current = LuaConfig.generateBody(state)
+        var match = customBodies.filter(function (p) { return p.body === current })[0]
+        return match ? match.name : ""
+    }
+    // Follows additions and removals only, so dragging a handle does not
+    // rebuild the shelf under the pointer.
+    property var curveNames: []
+
+    function refreshCurveNames() {
+        var names = Object.keys(state.curves)
+        if (names.join() !== curveNames.join()) curveNames = names
+    }
+    onStateChanged: refreshCurveNames()
+    Component.onCompleted: refreshCurveNames()
+
+    // Tracked by key: applying a preset recomputes its state object, and
+    // changing the library replaces the hovered card without a leave event.
+    property string hoveredKey: ""
+
+    function hoverPreset(key, preset, hovered) {
+        if (!hovered && hoveredKey !== key) return
+        hoveredKey = hovered ? key : ""
+        hoveredState = hovered ? preset : null
+    }
+
+    // Selecting a leaf also brings its curve into the editor.
+    function selectLeaf(leaf) {
+        selectedLeaf = leaf
+        var curve = entryVal(leaf, "bezier", "")
+        if (state.curves[curve] && curve !== activeCurve) selectCurve(curve)
     }
 
     // ---- persistence --------------------------------------------------------
@@ -96,17 +127,19 @@ Item {
     PresetFile {
         id: presetFile
         onErrorChanged: if (error) root.statusText = error
+        onPresetsChanged: { root.hoveredKey = ""; root.hoveredState = null }
         onWritten: function(ok, message) {
             if (ok) {
                 accept(true, readText, "")
-                root.customPresetName = ""
-                root.selectedPreset = root.pendingSelection
+                if (root.presetDone === "Preset saved") {
+                    root.customPresetName = ""
+                    // New presets land at the end of the strip.
+                    Qt.callLater(function () {
+                        presetStrip.contentX = Math.max(0, presetStrip.contentWidth - presetStrip.width)
+                    })
+                }
             }
             root.statusText = ok ? root.presetDone : "Could not update presets — " + message
-        }
-        onPresetsChanged: {
-            if (!presets.some(function (p) { return p.name === root.selectedPreset }))
-                root.selectedPreset = ""
         }
     }
 
@@ -139,42 +172,25 @@ Item {
 
     // Outcome of the preset write in flight, applied once it succeeds.
     property string presetDone: ""
-    property string pendingSelection: ""
 
-    function writePresets(result, done, selection) {
+    function writePresets(result, done) {
         if (!result.ok) {
             statusText = result.error
             return
         }
         presetDone = done
-        pendingSelection = selection
         statusText = "Saving presets…"
         presetFile.write(result.text)
     }
 
-    function renamePreset() {
-        if (!presetFile.ready || presetFile.busy || selectedPreset === "") return
-        var name = customPresetName.trim()
-        if (name === "") {
-            statusText = "Type the new name in the preset name field first"
-            return
-        }
-        writePresets(PresetStore.rename(presetFile.presets, selectedPreset, name), "Preset renamed", name)
+    function renamePreset(from, to) {
+        if (!presetFile.ready || presetFile.busy || to.trim() === from) return
+        writePresets(PresetStore.rename(presetFile.presets, from, to), "Preset renamed")
     }
 
-    property bool confirmDelete: false
-    onSelectedPresetChanged: confirmDelete = false
-    Timer { id: deleteArm; interval: 3000; onTriggered: root.confirmDelete = false }
-
-    function deletePreset() {
-        if (!presetFile.ready || presetFile.busy || selectedPreset === "") return
-        if (!confirmDelete) {
-            confirmDelete = true
-            deleteArm.restart()
-            return
-        }
-        confirmDelete = false
-        writePresets(PresetStore.remove(presetFile.presets, selectedPreset), "Preset deleted", "")
+    function deletePreset(name) {
+        if (!presetFile.ready || presetFile.busy) return
+        writePresets(PresetStore.remove(presetFile.presets, name), "Preset deleted")
     }
 
     function saveCustomPreset() {
@@ -184,12 +200,12 @@ Item {
             statusText = "Enter a name for this preset"
             return
         }
-        writePresets(PresetStore.upsert(presetFile.presets, name, root.state), "Preset saved", name)
+        writePresets(PresetStore.upsert(presetFile.presets, name, root.state), "Preset saved")
     }
 
     function markChanged(label) {
         if (configLocked) { statusText = lockReason; return }
-        statusText = label ? label + " — unsaved" : "Unsaved"
+        statusText = label + " — unsaved"
         root.stateChanged()
         saveTimer.restart()
     }
@@ -356,7 +372,7 @@ Item {
     // ---- leaf mutations -------------------------------------------------------
     function setEnabled(leaf, v) { MotionState.enableLeaf(state.animations[leaf], v); markChanged(leaf) }
     function setSpeed(leaf, v)   { state.animations[leaf].speed = MotionState.clampSpeed(round2(v)); markChanged(leaf) }
-    function setBezier(leaf, nm) { state.animations[leaf].bezier = nm; markChanged(leaf) }
+    function setBezier(leaf, nm) { state.animations[leaf].bezier = nm; selectLeaf(leaf); markChanged(leaf) }
     function setStyle(leaf, s)   { state.animations[leaf].style = s; markChanged(leaf) }
 
     function entryVal(leaf, key, dflt) {
@@ -390,6 +406,16 @@ Item {
         saveNow()
     }
 
+    function applyCustomPreset(preset) {
+        if (configLocked || configWriter.busy) return
+        saveTimer.stop()
+        root.state = MotionState.completed(preset.state)
+        refreshExtraLeaves()
+        if (!root.state.curves[activeCurve]) activeCurve = Object.keys(root.state.curves)[0]
+        refreshEditor()
+        saveNow()
+    }
+
     property bool confirmReset: false
     Timer { id: resetArm; interval: 3000; onTriggered: root.confirmReset = false }
 
@@ -416,135 +442,194 @@ Item {
         configWriter.write(nextText)
     }
 
-    // ---- inline row component ----------------------------------------------------
+    // ---- building blocks ---------------------------------------------------------
+    // Themes can make Color.muted too faint to read, so secondary text is a
+    // softened foreground instead.
+    readonly property color soft: Qt.alpha(Commons.Color.foreground, 0.65)
+    readonly property real corner: Math.min(Style.cornerRadius, 12)
+
+    component Label: Text {
+        // Status and names can quote file contents; never sniff them as HTML.
+        textFormat: Text.PlainText
+        color: Commons.Color.foreground
+        font.family: Style.font.family
+        font.pixelSize: Style.font.body
+        elide: Text.ElideRight
+    }
+    component Heading: Label {
+        color: root.soft
+        font.pixelSize: Style.font.caption
+        font.weight: Font.DemiBold
+        font.capitalization: Font.AllUppercase
+        font.letterSpacing: 1
+    }
+    component Card: Rectangle {
+        radius: root.corner
+        color: Qt.alpha(Commons.Color.foreground, 0.04)
+        border.width: 1
+        border.color: Qt.alpha(Commons.Color.foreground, 0.1)
+    }
+    // Picking an option assigns the kit dropdown's value, which would detach it
+    // from later reloads and presets. Re-attach it each time.
+    component Picker: Dropdown {
+        id: picker
+        property string current: ""
+        signal picked(string value)
+        showLabel: false
+        value: current
+        onChanged: function(v) {
+            picker.picked(v)
+            picker.value = Qt.binding(function () { return picker.current })
+        }
+    }
+
+    // One leaf. Curve and style stay folded away until it is selected.
     component LeafRow: Rectangle {
         id: leafRow
 
         property string leafName: ""
         property bool simple: false
         readonly property var meta: MotionState.leafMeta(leafName) || {}
+        readonly property bool on: !!root.entryVal(leafName, "enabled", false)
         readonly property bool hasSpeed: meta.speed !== undefined
             || (root.entryVal(leafName, "speed", null) !== null)
-        readonly property bool hasBezier: meta.bezier !== undefined
+        readonly property string styleValue: String(root.entryVal(leafName, "style", ""))
         readonly property bool hasStyles: simple
             ? MotionState.simpleStylesFor(meta.family || "") !== null
-            : MotionState.stylesFor(meta.family || "").length > 1
-                || root.entryVal(leafName, "style", "") !== ""
-        readonly property bool previewing: root.selectedLeaf === leafName
+            : MotionState.stylesFor(meta.family || "").length > 1 || styleValue !== ""
+        readonly property bool selected: root.selectedLeaf === leafName
+        readonly property bool unfolded: selected && (hasStyles || !simple)
 
-        width: leafList.width
-        height: rowInner.height + Style.space(3)
-        radius: 6
-        color: mouse.containsMouse || previewing
-               ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.10)
-               : "transparent"
-        Behavior on color { ColorAnimation { duration: Style.duration(90) } }
+        radius: root.corner
+        color: selected ? Qt.alpha(Commons.Color.accent, 0.12)
+             : rowHover.hovered ? Qt.alpha(Commons.Color.foreground, 0.06) : "transparent"
+        implicitHeight: head.height + (unfolded ? details.implicitHeight + Style.space(12) : 0)
+        clip: true
+        Behavior on color { ColorAnimation { duration: Style.duration(120) } }
+        Behavior on implicitHeight { NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
 
+        HoverHandler { id: rowHover }
         MouseArea {
-            id: mouse
             anchors.fill: parent
-            hoverEnabled: true
-            onClicked: root.selectedLeaf = leafRow.leafName
+            cursorShape: Qt.PointingHandCursor
+            onClicked: root.selectLeaf(leafRow.leafName)
+        }
+        Rectangle {
+            width: 3
+            height: parent.height
+            color: Commons.Color.accent
+            visible: leafRow.selected
         }
 
-        Column {
-            id: rowInner
-            x: Style.space(2)
-            spacing: Style.space(2)
+        RowLayout {
+            id: head
+            x: Style.space(14)
+            width: parent.width - Style.space(20)
+            height: Style.space(42)
+            spacing: Style.space(10)
 
-            Item {
-                width: leafRow.width - Style.space(4)
-                height: Math.max(sw.implicitHeight, Style.space(6))
-
-                ToggleSwitch {
-                    id: sw
-                    width: implicitWidth
-                    height: implicitHeight
-                    anchors.left: parent.left
-                    anchors.verticalCenter: parent.verticalCenter
-                    checked: !!root.entryVal(leafRow.leafName, "enabled", false)
-                    onToggled: root.setEnabled(leafRow.leafName, !checked)
+            Label {
+                Layout.fillWidth: true
+                text: leafRow.simple ? MotionState.leafLabel(leafRow.leafName) : leafRow.leafName
+                color: leafRow.on ? Commons.Color.foreground : root.soft
+                font.weight: leafRow.selected ? Font.DemiBold : Font.Normal
+            }
+            Label {
+                visible: leafRow.hasSpeed
+                Layout.preferredWidth: Style.space(leafRow.simple ? 68 : 58)
+                horizontalAlignment: Text.AlignRight
+                text: !leafRow.on ? "Off"
+                    : leafRow.simple ? MotionState.speedWord(root.entryVal(leafRow.leafName, "speed", 0))
+                    : Math.round(root.entryVal(leafRow.leafName, "speed", 0) * 100) + " ms"
+                color: root.soft
+                font.pixelSize: Style.font.caption
+            }
+            PanelSlider {
+                visible: leafRow.hasSpeed
+                Layout.preferredWidth: Style.space(120)
+                Layout.preferredHeight: Style.space(24)
+                opacity: leafRow.on ? 1 : 0.35
+                trackColor: Qt.alpha(Commons.Color.foreground, 0.16)
+                // Opaque, so the track does not show through the knob.
+                fillColor: leafRow.selected ? Commons.Color.accent
+                    : Qt.tint(Commons.Color.background, Qt.alpha(Commons.Color.foreground, 0.7))
+                knobColor: fillColor
+                minimum: MotionState.SPEED_MIN
+                maximum: MotionState.SPEED_MAX
+                step: 0.1
+                value: root.entryVal(leafRow.leafName, "speed", 1)
+                onMoved: function(v) {
+                    root.selectLeaf(leafRow.leafName)
+                    root.setSpeed(leafRow.leafName, v)
                 }
-
-                Text {
-                    anchors.left: sw.right
-                    anchors.leftMargin: Style.space(3)
-                    anchors.right: speedRow.visible ? speedRow.left : parent.right
-                    anchors.rightMargin: Style.space(2)
-                    anchors.verticalCenter: parent.verticalCenter
-                    textFormat: Text.PlainText
-                    text: {
-                        var label = leafRow.simple
-                            ? MotionState.leafLabel(leafRow.leafName)
-                            : leafRow.leafName
-                        return leafRow.previewing ? label + "  ◀" : label
-                    }
-                    elide: Text.ElideRight
-                    color: leafRow.previewing ? Commons.Color.accent : Commons.Color.foreground
-                    font.family: Style.font.family
-                    font.pixelSize: Style.font.bodySmall
+            }
+            ToggleSwitch {
+                checked: leafRow.on
+                accent: Commons.Color.accent
+                onToggled: {
+                    root.selectLeaf(leafRow.leafName)
+                    root.setEnabled(leafRow.leafName, !checked)
                 }
+            }
+        }
 
-                Row {
-                    id: speedRow
-                    anchors.right: parent.right
-                    anchors.verticalCenter: parent.verticalCenter
-                    visible: leafRow.hasSpeed
-                    spacing: Style.space(2)
+        Item {
+            id: details
+            visible: leafRow.unfolded
+            anchors.top: head.bottom
+            x: Style.space(14)
+            width: parent.width - Style.space(28)
+            implicitHeight: leafRow.simple ? chips.childrenRect.height : pickers.implicitHeight
 
-                    Text {
-                        text: leafRow.simple
-                              ? MotionState.speedWord(root.entryVal(leafRow.leafName, "speed", 0))
-                              : Number(root.entryVal(leafRow.leafName, "speed", 0)).toFixed(2)
-                        color: Commons.Color.muted
-                        font.family: Style.font.family
-                        font.pixelSize: Style.font.caption
-                        width: leafRow.simple ? 70 : 32
-                        anchors.verticalCenter: parent.verticalCenter
-                    }
-                    PanelSlider {
-                        id: speedSlider
-                        width: 130
-                        anchors.verticalCenter: parent.verticalCenter
-                        minimum: MotionState.SPEED_MIN
-                        maximum: MotionState.SPEED_MAX
-                        step: 0.01
-                        value: root.entryVal(leafRow.leafName, "speed", 1)
-                        onMoved: function(v) { root.setSpeed(leafRow.leafName, v) }
+            Flow {
+                id: chips
+                visible: leafRow.simple
+                width: parent.width
+                spacing: Style.space(6)
+                Repeater {
+                    model: leafRow.simple && leafRow.selected
+                        ? MotionState.simpleStyleOptions(leafRow.meta.family || "", leafRow.styleValue) : []
+                    Button {
+                        required property string modelData
+                        text: modelData
+                        bordered: true
+                        fontSize: Style.font.bodySmall
+                        selected: MotionState.simpleStyleLabel(leafRow.meta.family || "", leafRow.styleValue) === modelData
+                        onClicked: root.setStyle(leafRow.leafName,
+                                                 MotionState.simpleStyleToken(leafRow.meta.family || "", modelData))
                     }
                 }
             }
-
-            Row {
-                visible: (leafRow.hasBezier && !leafRow.simple) || leafRow.hasStyles
-                spacing: Style.space(2)
-
-                Dropdown {
-                    visible: leafRow.hasBezier && !leafRow.simple
-                    width: 150
-                    value: String(root.entryVal(leafRow.leafName, "bezier", ""))
-                    options: root.curveOptions()
-                    onChanged: function(v) { root.setBezier(leafRow.leafName, v) }
+            RowLayout {
+                id: pickers
+                visible: !leafRow.simple
+                width: parent.width
+                spacing: Style.space(10)
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 1
+                    spacing: Style.space(4)
+                    Label { text: "Curve"; color: root.soft; font.pixelSize: Style.font.caption }
+                    Picker {
+                        Layout.fillWidth: true
+                        current: String(root.entryVal(leafRow.leafName, "bezier", "default"))
+                        options: root.curveOptions()
+                        onPicked: function(v) { root.setBezier(leafRow.leafName, v) }
+                    }
                 }
-                Dropdown {
-                    visible: leafRow.hasStyles
-                    width: 170
-                    showLabel: false
-                    value: leafRow.simple
-                        ? MotionState.simpleStyleLabel(leafRow.meta.family || "",
-                                                       String(root.entryVal(leafRow.leafName, "style", "")))
-                        : String(root.entryVal(leafRow.leafName, "style", ""))
-                    options: leafRow.simple
-                        ? MotionState.simpleStyleOptions(leafRow.meta.family || "",
-                                                         String(root.entryVal(leafRow.leafName, "style", "")))
-                        : MotionState.styleOptions(leafRow.meta.family || "",
-                                                   String(root.entryVal(leafRow.leafName, "style", "")))
-                    onChanged: function(v) {
-                        if (leafRow.simple)
-                            root.setStyle(leafRow.leafName,
-                                          MotionState.simpleStyleToken(leafRow.meta.family || "", v))
-                        else
-                            root.setStyle(leafRow.leafName, v)
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 1
+                    opacity: leafRow.hasStyles ? 1 : 0
+                    enabled: leafRow.hasStyles
+                    spacing: Style.space(4)
+                    Label { text: "Style"; color: root.soft; font.pixelSize: Style.font.caption }
+                    Picker {
+                        Layout.fillWidth: true
+                        current: leafRow.styleValue
+                        options: MotionState.styleOptions(leafRow.meta.family || "", leafRow.styleValue)
+                            .map(function (s) { return { value: s, label: s || "none" } })
+                        onPicked: function(v) { root.setStyle(leafRow.leafName, v) }
                     }
                 }
             }
@@ -556,9 +641,9 @@ Item {
         id: window
         title: "OmaMotion — Hyprland motion studio"
         color: Commons.Color.background
-        implicitWidth: 960
-        implicitHeight: 620
-        minimumSize: Qt.size(840, 500)
+        implicitWidth: 1180
+        implicitHeight: 780
+        minimumSize: Qt.size(940, 620)
 
         onVisibleChanged: {
             if (!visible && !root.closingFromHost && root.shell && typeof root.shell.hide === "function")
@@ -581,20 +666,24 @@ Item {
 
             ColumnLayout {
                 anchors.fill: parent
-                anchors.margins: Style.space(4)
-                spacing: Style.space(3)
+                anchors.margins: Style.space(20)
+                spacing: Style.space(14)
 
                 // Header -----------------------------------------------------
                 RowLayout {
                     Layout.fillWidth: true
-                    spacing: Style.space(3)
+                    spacing: Style.space(8)
 
-                    Text {
+                    MotionCurve {
+                        Layout.preferredWidth: Style.space(26)
+                        Layout.preferredHeight: Style.space(26)
+                        lineWidth: 2.5
+                        motions: [{ ms: 1, curve: { p1: [0.3, 1.6], p2: [0.5, 0.9] } }]
+                    }
+                    Label {
                         text: "OmaMotion"
-                        color: Commons.Color.foreground
-                        font.family: Style.font.family
-                        font.pixelSize: Style.font.heading
-                        font.weight: Font.DemiBold
+                        font.pixelSize: Math.round(Style.font.heading * 1.25)
+                        font.weight: Font.Bold
                     }
                     Item { Layout.fillWidth: true }
                     Button {
@@ -607,187 +696,137 @@ Item {
                         selected: root.advancedMode
                         onClicked: root.advancedMode = true
                     }
-                    Button {
-                        enabled: !root.configLocked && !configWriter.busy
-                        text: root.confirmReset ? "Confirm reset" : "Reset all"
-                        onClicked: root.resetAll()
-                    }
-                    // Recovery hatch: every write leaves the previous file in
-                    // looknfeel.lua.omamotion.bak, so a bad edit is undoable.
-                    Button {
-                        text: "Restore backup"
-                        visible: root.backupAvailable
-                        enabled: !configWriter.busy
-                        onClicked: root.reviewRestore()
-                    }
                 }
 
-                RowLayout {
+                // Animations switched off --------------------------------------
+                Rectangle {
                     visible: animationStatus.off
                     Layout.fillWidth: true
-                    spacing: Style.space(3)
+                    implicitHeight: offRow.implicitHeight + Style.space(16)
+                    radius: root.corner
+                    color: Qt.alpha(Commons.Color.urgent, 0.14)
+                    border.width: 1
+                    border.color: Qt.alpha(Commons.Color.urgent, 0.6)
 
-                    Text {
-                        Layout.fillWidth: true
-                        text: animationStatus.message
-                        textFormat: Text.PlainText
-                        wrapMode: Text.WordWrap
-                        color: Commons.Color.urgent
-                        font.family: Style.font.family
-                        font.pixelSize: Style.font.bodySmall
-                    }
-                    Button {
-                        text: "Enable animations"
-                        tooltipText: "Runs omarchy toggle animations on, which also allows blur and shadows"
-                        enabled: !animationStatus.enabling
-                        onClicked: animationStatus.enable()
-                    }
-                }
-
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: Style.space(2)
-
-                    Repeater {
-                        model: MotionState.VIBES
-
-                        delegate: Rectangle {
-                            id: vibeCard
-
-                            required property var modelData
-                            readonly property bool active: root.activeVibe === modelData.id
-
+                    RowLayout {
+                        id: offRow
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.leftMargin: Style.space(14)
+                        anchors.rightMargin: Style.space(8)
+                        spacing: Style.space(12)
+                        Label {
                             Layout.fillWidth: true
-                            Layout.preferredWidth: 1
-                            Layout.preferredHeight: Style.font.body + Style.font.caption + Style.space(10)
-                            radius: 8
-                            color: mouse.containsMouse
-                                   ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.08)
-                                   : "transparent"
-                            border.width: active ? 2 : 1
-                            border.color: active ? Commons.Color.accent
-                                                 : Qt.rgba(Commons.Color.foreground.r, Commons.Color.foreground.g, Commons.Color.foreground.b, 0.25)
-                            Behavior on border.color { ColorAnimation { duration: Style.duration(120) } }
-
-                            MouseArea {
-                                id: mouse
-                                enabled: !root.configLocked && !configWriter.busy
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                cursorShape: Qt.PointingHandCursor
-                                onEntered: {
-                                    root.hoveredVibe = vibeCard.modelData.id
-                                    Qt.callLater(function() { previewStage.trigger("open") })
-                                }
-                                onExited: {
-                                    if (root.hoveredVibe !== vibeCard.modelData.id) return
-                                    root.hoveredVibe = ""
-                                    Qt.callLater(function() { previewStage.trigger("open") })
-                                }
-                                onClicked: {
-                                    root.selectedLeaf = "windowsIn"
-                                    root.applyPreset(vibeCard.modelData.id)
-                                }
-                            }
-
-                            Column {
-                                id: vibeColumn
-                                anchors.left: parent.left
-                                anchors.right: parent.right
-                                anchors.margins: Style.space(3)
-                                anchors.verticalCenter: parent.verticalCenter
-                                spacing: Style.space(1)
-
-                                Text {
-                                    text: vibeCard.modelData.name
-                                    textFormat: Text.PlainText
-                                    color: vibeCard.active ? Commons.Color.accent : Commons.Color.foreground
-                                    font.family: Style.font.family
-                                    font.pixelSize: Style.font.body
-                                    font.weight: Font.DemiBold
-                                }
-                                Text {
-                                    width: parent.width
-                                    text: vibeCard.modelData.desc
-                                    textFormat: Text.PlainText
-                                    color: Commons.Color.muted
-                                    font.family: Style.font.family
-                                    font.pixelSize: Style.font.caption
-                                    elide: Text.ElideRight
-                                }
-                            }
+                            text: animationStatus.message
+                            wrapMode: Text.WordWrap
+                        }
+                        Button {
+                            text: "Enable animations"
+                            bordered: true
+                            tooltipText: "Runs omarchy toggle animations on, which also allows blur and shadows"
+                            enabled: !animationStatus.enabling
+                            onClicked: animationStatus.enable()
                         }
                     }
                 }
 
+                // Presets --------------------------------------------------------
                 RowLayout {
                     Layout.fillWidth: true
-                    spacing: Style.space(2)
-
+                    spacing: Style.space(8)
+                    Heading { text: "Presets"; Layout.fillWidth: true }
                     TextField {
                         id: customPresetField
-                        Layout.preferredWidth: 220
-                        placeholderText: "name this setup"
+                        Layout.preferredWidth: Style.space(220)
+                        placeholderText: "Name this setup"
                         text: root.customPresetName
                         onTextChanged: root.customPresetName = text
                         onAccepted: root.saveCustomPreset()
                     }
                     Button {
                         text: "Save preset"
+                        bordered: true
                         enabled: !presetFile.busy && presetFile.ready && !root.configLocked
                         onClicked: root.saveCustomPreset()
                     }
-                    Item { Layout.fillWidth: true }
-                    Dropdown {
-                        id: presetPicker
-                        visible: presetFile.presets.length > 0
-                        Layout.preferredWidth: 200
-                        options: [{ value: "", label: "Manage saved presets" }].concat(
-                            presetFile.presets.map(function (p) { return p.name }))
-                        value: root.selectedPreset
-                        // Picking an option assigns value, which drops the binding.
-                        onChanged: function(name) {
-                            root.selectedPreset = name
-                            presetPicker.value = Qt.binding(function () { return root.selectedPreset })
-                        }
-                    }
-                    Button {
-                        visible: root.selectedPreset !== ""
-                        text: "Rename"
-                        tooltipText: "Rename to the name typed on the left"
-                        enabled: !presetFile.busy && presetFile.ready
-                        onClicked: root.renamePreset()
-                    }
-                    Button {
-                        visible: root.selectedPreset !== ""
-                        text: root.confirmDelete ? "Confirm delete" : "Delete"
-                        enabled: !presetFile.busy && presetFile.ready
-                        onClicked: root.deletePreset()
-                    }
-                    Text {
-                        visible: presetFile.presets.length === 0
-                        textFormat: Text.PlainText
-                        text: "Saved presets appear in the bar"
-                        color: Commons.Color.muted
-                        font.family: Style.font.family
-                        font.pixelSize: Style.font.caption
-                        Layout.alignment: Qt.AlignVCenter
-                    }
                 }
 
-                PanelSeparator { Layout.fillWidth: true }
+                Flickable {
+                    id: presetStrip
+                    readonly property real gap: Style.space(10)
+                    readonly property int count: MotionState.VIBES.length + presetFile.presets.length
+                    readonly property real cardWidth:
+                        Math.max(Style.space(176), (width - gap * (count - 1)) / count)
+
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: Style.space(68) + (contentWidth > width + 1 ? Style.space(10) : 0)
+                    contentWidth: presetRow.width
+                    contentHeight: Style.space(68)
+                    flickableDirection: Flickable.HorizontalFlick
+                    boundsBehavior: Flickable.StopAtBounds
+                    clip: true
+                    ScrollBar.horizontal: ScrollBar {}
+
+                    WheelHandler {
+                        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                        onWheel: function(event) {
+                            var delta = event.angleDelta.x || event.angleDelta.y
+                            presetStrip.contentX = Math.max(0, Math.min(presetStrip.contentWidth - presetStrip.width,
+                                                                       presetStrip.contentX - delta))
+                        }
+                    }
+
+                    Row {
+                        id: presetRow
+                        spacing: presetStrip.gap
+
+                        Repeater {
+                            model: MotionState.VIBES
+                            PresetCard {
+                                required property var modelData
+                                width: presetStrip.cardWidth
+                                name: modelData.name
+                                description: modelData.desc
+                                motionState: MotionState.applyPreset(root.state, modelData.id)
+                                active: root.activeVibe === modelData.id
+                                enabled: !root.configLocked && !configWriter.busy
+                                onHoveredChanged: root.hoverPreset("stock " + name, motionState, hovered)
+                                onChosen: root.applyPreset(modelData.id)
+                            }
+                        }
+                        Repeater {
+                            model: presetFile.presets
+                            PresetCard {
+                                required property var modelData
+                                width: presetStrip.cardWidth
+                                name: modelData.name
+                                description: "Saved preset"
+                                motionState: modelData.state
+                                editable: !presetFile.busy
+                                active: root.activeVibe === "" && root.activeCustom === modelData.name
+                                enabled: !root.configLocked && !configWriter.busy
+                                onHoveredChanged: root.hoverPreset("saved " + name, motionState, hovered)
+                                onChosen: root.applyCustomPreset(modelData)
+                                onRenamed: function(name) { root.renamePreset(modelData.name, name) }
+                                onRemoved: root.deletePreset(modelData.name)
+                            }
+                        }
+                    }
+                }
 
                 // Body ---------------------------------------------------------
                 RowLayout {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     Layout.minimumHeight: 0
-                    spacing: Style.space(4)
+                    spacing: Style.space(16)
 
                     Flickable {
                         id: leafList
                         enabled: !root.configLocked
-                        Layout.preferredWidth: 400
+                        opacity: enabled ? 1 : 0.5
+                        Layout.preferredWidth: Style.space(430)
                         Layout.fillHeight: true
                         Layout.minimumHeight: 0
                         contentWidth: width
@@ -798,8 +837,8 @@ Item {
 
                         Column {
                             id: leafColumn
-                            width: leafList.width
-                            spacing: Style.space(1)
+                            width: leafList.width - Style.space(10)
+                            spacing: Style.space(14)
 
                             Repeater {
                                 model: root.advancedMode
@@ -807,27 +846,33 @@ Item {
                                        : MotionState.simpleGroupNames()
 
                                 delegate: Column {
+                                    id: group
                                     required property string modelData
-                                    visible: modelData !== "Other" || leafRepeater.count > 0
+                                    visible: leafRepeater.count > 0
                                     width: leafColumn.width
-                                    spacing: Style.space(1)
+                                    spacing: Style.space(6)
 
-                                    PanelSectionHeader {
+                                    Heading { text: group.modelData }
+                                    Card {
                                         width: parent.width
-                                        text: modelData.toUpperCase()
-                                        topPadding: Style.space(3)
-                                        bottomPadding: Style.space(1)
-                                    }
-
-                                    Repeater {
-                                        id: leafRepeater
-                                        model: root.advancedMode
-                                            ? root.leavesInGroup(modelData)
-                                            : MotionState.simpleGroupLeaves(modelData)
-
-                                        delegate: LeafRow {
-                                            leafName: modelData
-                                            simple: !root.advancedMode
+                                        height: rows.height + Style.space(8)
+                                        Column {
+                                            id: rows
+                                            x: Style.space(4)
+                                            y: Style.space(4)
+                                            width: parent.width - Style.space(8)
+                                            Repeater {
+                                                id: leafRepeater
+                                                model: root.advancedMode
+                                                    ? root.leavesInGroup(group.modelData)
+                                                    : MotionState.simpleGroupLeaves(group.modelData)
+                                                delegate: LeafRow {
+                                                    required property string modelData
+                                                    width: rows.width
+                                                    leafName: modelData
+                                                    simple: !root.advancedMode
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -836,80 +881,167 @@ Item {
                     }
 
                     ColumnLayout {
+                        id: rightSide
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         Layout.minimumHeight: 0
-                        spacing: Style.space(2)
+                        spacing: Style.space(10)
+
+                        Item {
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            Layout.minimumHeight: Style.space(80)
+
+                            MotionStage {
+                                id: stage
+                                // Keep a screen's proportions whatever the space.
+                                readonly property real ratio: 16 / 10
+                                width: Math.min(parent.width, parent.height * ratio)
+                                height: width / ratio
+                                anchors.centerIn: parent
+                                radius: root.corner
+                                spec: ({ state: root.hoveredState || root.state })
+                                leaf: root.selectedLeaf
+                                playlist: root.hoveredState ? ["windowsIn", "workspaces", "layersIn"] : []
+                            }
+                        }
 
                         RowLayout {
-                            visible: root.advancedMode
                             Layout.fillWidth: true
-                            Button {
-                                text: "Preview"
-                                selected: !root.editingCurves
-                                onClicked: root.editingCurves = false
-                            }
-                            Button {
-                                text: "Curves"
-                                selected: root.editingCurves
-                                onClicked: root.editingCurves = true
-                            }
-                        }
-
-                        ColumnLayout {
-                            id: curveTools
-                            enabled: !root.configLocked
-                            Layout.fillWidth: true
-                            Layout.fillHeight: true
-                            Layout.minimumWidth: 0
-                            visible: root.advancedMode && root.editingCurves
-                            spacing: Style.space(2)
-
-                            Dropdown {
-                                Layout.fillWidth: true
-                                options: Object.keys(root.state.curves)
-                                value: root.activeCurve
-                                onChanged: function(name) { root.selectCurve(name) }
-                            }
-
-                            CurveEditor {
-                                id: curveEditor
-                                Layout.fillWidth: true
-                                Layout.fillHeight: true
-                                sweepMs: root.previewDurationHint()
-                                onEdited: root.commitCurve()
-                            }
-
-                            RowLayout {
+                            spacing: Style.space(8)
+                            ColumnLayout {
                                 Layout.fillWidth: true
                                 spacing: Style.space(2)
-
-                                TextField {
-                                    id: newCurveName
+                                Label {
                                     Layout.fillWidth: true
-                                    Layout.minimumWidth: 60
-                                    placeholderText: "new curve name"
-                                    onAccepted: root.addCustomCurve()
+                                    text: MotionState.leafLabel(stage.currentLeaf)
+                                    font.weight: Font.DemiBold
                                 }
-                                Button { text: "Duplicate"; onClicked: root.addCustomCurve() }
-                                Button {
-                                    text: "Delete"
-                                    enabled: !MotionState.isEditableCurve(root.activeCurve) && !root.curveUsage(root.activeCurve)
-                                    onClicked: root.removeCustomCurve()
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: MotionState.describe(root.hoveredState || root.state, stage.currentLeaf)
+                                    color: root.soft
+                                    font.pixelSize: Style.font.caption
                                 }
+                            }
+                            Button {
+                                text: "Slow motion"
+                                bordered: true
+                                selected: stage.rate < 1
+                                tooltipText: "Play the preview at a fifth of its speed"
+                                onClicked: { stage.rate = stage.rate < 1 ? 1 : 0.2; stage.replay() }
+                            }
+                            Button {
+                                text: "Replay"
+                                bordered: true
+                                onClicked: stage.replay()
                             }
                         }
 
-                        PreviewStage {
-                            id: previewStage
-                            visible: !curveTools.visible
+                        // Curves ---------------------------------------------------
+                        Card {
+                            id: curveTools
+                            visible: root.advancedMode
+                            enabled: !root.configLocked
                             Layout.fillWidth: true
-                            Layout.fillHeight: true
-                            spec: ({
-                                entry: root.previewState.animations[root.hoveredVibe === ""
-                                    ? root.selectedLeaf : "windowsIn"],
-                                curves: root.previewState.curves
-                            })
+                            Layout.preferredHeight: Math.min(Style.space(270), rightSide.height * 0.48)
+
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.margins: Style.space(10)
+                                spacing: Style.space(12)
+
+                                CurveEditor {
+                                    id: curveEditor
+                                    Layout.fillWidth: true
+                                    Layout.fillHeight: true
+                                    sweepMs: root.previewDurationHint()
+                                    onEdited: root.commitCurve()
+                                }
+
+                                ColumnLayout {
+                                    Layout.fillWidth: false
+                                    Layout.preferredWidth: Style.space(236)
+                                    Layout.fillHeight: true
+                                    spacing: Style.space(8)
+
+                                    Flickable {
+                                        id: curveShelf
+                                        Layout.fillWidth: true
+                                        Layout.fillHeight: true
+                                        contentHeight: curveGrid.height
+                                        clip: true
+                                        boundsBehavior: Flickable.StopAtBounds
+                                        ScrollBar.vertical: ScrollBar {}
+
+                                        Grid {
+                                            id: curveGrid
+                                            columns: 2
+                                            spacing: Style.space(6)
+                                            Repeater {
+                                                model: root.curveNames
+                                                Rectangle {
+                                                    id: curveChip
+                                                    required property string modelData
+                                                    readonly property bool active: root.activeCurve === modelData
+                                                    width: (curveShelf.width - Style.space(14)) / 2
+                                                    height: Style.space(58)
+                                                    radius: root.corner
+                                                    color: active ? Qt.alpha(Commons.Color.accent, 0.14)
+                                                        : Qt.alpha(Commons.Color.foreground, chipHover.hovered ? 0.1 : 0.05)
+                                                    border.width: active ? 1 : 0
+                                                    border.color: Commons.Color.accent
+                                                    HoverHandler { id: chipHover; cursorShape: Qt.PointingHandCursor }
+                                                    TapHandler { onTapped: root.selectCurve(curveChip.modelData) }
+                                                    MotionCurve {
+                                                        anchors.top: parent.top
+                                                        anchors.topMargin: Style.space(6)
+                                                        anchors.horizontalCenter: parent.horizontalCenter
+                                                        width: Style.space(44)
+                                                        height: Style.space(28)
+                                                        lineColor: curveChip.active ? Commons.Color.accent : root.soft
+                                                        // Wrapped fresh so dragging a handle redraws it.
+                                                        motions: root.state.curves[curveChip.modelData]
+                                                            ? [{ ms: 1, curve: root.state.curves[curveChip.modelData] }] : []
+                                                    }
+                                                    Label {
+                                                        anchors.bottom: parent.bottom
+                                                        anchors.bottomMargin: Style.space(5)
+                                                        x: Style.space(4)
+                                                        width: parent.width - Style.space(8)
+                                                        horizontalAlignment: Text.AlignHCenter
+                                                        text: curveChip.modelData
+                                                        font.pixelSize: Style.font.caption
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    TextField {
+                                        id: newCurveName
+                                        Layout.fillWidth: true
+                                        placeholderText: "New curve name"
+                                        onAccepted: root.addCustomCurve()
+                                    }
+                                    RowLayout {
+                                        spacing: Style.space(6)
+                                        Button {
+                                            text: "Duplicate"
+                                            bordered: true
+                                            onClicked: root.addCustomCurve()
+                                        }
+                                        Button {
+                                            text: "Delete"
+                                            // Stock curves stay, and so does one still in use.
+                                            visible: !MotionState.isEditableCurve(root.activeCurve)
+                                            enabled: !root.curveUsage(root.activeCurve)
+                                            tooltipText: enabled ? "" : "In use by an animation"
+                                            opacity: enabled ? 1 : 0.4
+                                            onClicked: root.removeCustomCurve()
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -917,24 +1049,37 @@ Item {
                 // Footer ----------------------------------------------------------
                 RowLayout {
                     Layout.fillWidth: true
-                    spacing: Style.space(3)
+                    spacing: Style.space(8)
 
-                    Text {
+                    Rectangle {
+                        width: Style.space(8); height: width; radius: width / 2
+                        color: root.configLocked && !configWriter.reading ? Commons.Color.urgent : Commons.Color.accent
+                    }
+                    Label {
                         Layout.fillWidth: true
                         text: root.statusText
-                        // Parser and preset errors quote text from the files
-                        // they failed on, so never let Qt sniff this as HTML.
-                        textFormat: Text.PlainText
-                        color: Commons.Color.muted
-                        font.family: Style.font.family
-                        font.pixelSize: Style.font.caption
-                        elide: Text.ElideRight
+                        color: root.soft
+                        font.pixelSize: Style.font.bodySmall
                     }
                     Button {
                         text: "Reload"
+                        bordered: true
                         visible: root.configLocked && !configWriter.reading
                         enabled: !configWriter.busy
                         onClicked: root.reloadFromDisk()
+                    }
+                    // Recovery hatch: every write leaves the previous file in
+                    // looknfeel.lua.omamotion.bak, so a bad edit is undoable.
+                    Button {
+                        text: "Restore backup"
+                        visible: root.backupAvailable
+                        enabled: !configWriter.busy
+                        onClicked: root.reviewRestore()
+                    }
+                    Button {
+                        enabled: !root.configLocked && !configWriter.busy
+                        text: root.confirmReset ? "Confirm reset" : "Reset all"
+                        onClicked: root.resetAll()
                     }
                 }
             }
@@ -954,51 +1099,59 @@ Item {
 
                 ColumnLayout {
                     anchors.fill: parent
-                    anchors.margins: Style.space(4)
-                    spacing: Style.space(3)
+                    anchors.margins: Style.space(20)
+                    spacing: Style.space(14)
 
-                    Text {
+                    Label {
                         text: "Restore backup?"
-                        color: Commons.Color.foreground
-                        font.family: Style.font.family
-                        font.pixelSize: Style.font.heading
-                        font.weight: Font.DemiBold
+                        font.pixelSize: Math.round(Style.font.heading * 1.25)
+                        font.weight: Font.Bold
                     }
-                    Text {
+                    Label {
                         Layout.fillWidth: true
                         text: "This replaces all of looknfeel.lua, including edits made outside OmaMotion. "
                             + "Lines marked - will be removed and lines marked + will come back. "
                             + "The current file becomes the new backup, so you can undo this."
                         wrapMode: Text.WordWrap
-                        color: Commons.Color.muted
-                        font.family: Style.font.family
-                        font.pixelSize: Style.font.bodySmall
+                        elide: Text.ElideNone
+                        color: root.soft
                     }
-                    ListView {
+                    Card {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
-                        clip: true
-                        boundsBehavior: Flickable.StopAtBounds
-                        ScrollBar.vertical: ScrollBar {}
-                        model: root.restoreDiff || []
+                        ListView {
+                            anchors.fill: parent
+                            anchors.margins: Style.space(8)
+                            clip: true
+                            boundsBehavior: Flickable.StopAtBounds
+                            ScrollBar.vertical: ScrollBar {}
+                            model: root.restoreDiff || []
 
-                        delegate: Text {
-                            required property var modelData
-                            width: ListView.view.width
-                            text: modelData.op + " " + modelData.text
-                            textFormat: Text.PlainText
-                            wrapMode: Text.WrapAnywhere
-                            color: modelData.op === "-" ? Commons.Color.urgent : Commons.Color.accent
-                            font.family: Style.font.family
-                            font.pixelSize: Style.font.bodySmall
+                            delegate: Rectangle {
+                                required property var modelData
+                                readonly property color tint: modelData.op === "-" ? Commons.Color.urgent : Commons.Color.accent
+                                width: ListView.view.width
+                                height: line.implicitHeight + Style.space(6)
+                                color: Qt.alpha(tint, 0.1)
+                                Label {
+                                    id: line
+                                    x: Style.space(8)
+                                    width: parent.width - Style.space(16)
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: parent.modelData.op + "  " + parent.modelData.text
+                                    wrapMode: Text.WrapAnywhere
+                                    elide: Text.ElideNone
+                                    font.pixelSize: Style.font.bodySmall
+                                }
+                            }
                         }
                     }
                     RowLayout {
                         Layout.fillWidth: true
-                        spacing: Style.space(3)
+                        spacing: Style.space(8)
                         Item { Layout.fillWidth: true }
-                        Button { text: "Cancel"; onClicked: root.cancelRestore("Restore cancelled") }
-                        Button { text: "Restore"; onClicked: root.restoreBackup() }
+                        Button { text: "Cancel"; bordered: true; onClicked: root.cancelRestore("Restore cancelled") }
+                        Button { text: "Restore"; bordered: true; selected: true; onClicked: root.restoreBackup() }
                     }
                 }
             }
