@@ -33,7 +33,11 @@ all** first to remove OmaMotion's managed animation block.
 
 The bar widget provides the Instant, Snappy, Balanced, Smooth, and Playful
 presets. Click a preset to apply it. Right-click the widget to open the studio.
-Saved custom presets are also available in this menu.
+Saved custom presets are also available in this menu. With the picker open, the
+arrow keys preview presets, Enter applies one and Escape closes the picker.
+
+Balanced restores the defaults of the installed Omarchy version. The other
+presets are based on them.
 
 For a manual installation, enable the widget with:
 
@@ -54,7 +58,8 @@ tokens, and a curve editor beside the preview.
 Settings the editor does not offer itself, such as `popin 78%`, `slidefadevert
 20%` or the `specialWorkspace` leaf, are kept if the managed block or a preset
 contains them. Additional leaves are listed in Advanced mode. Applying a built-in
-preset removes them. Curve control points accept `y` from -1 to 2, as Hyprland does.
+preset removes them. Styles that Hyprland rejects, which earlier versions of
+OmaMotion offered, are replaced with the closest accepted one. Curve control points accept `y` from -1 to 2, as Hyprland does.
 
 If animations are turned off in Hyprland, the studio and picker say so and offer
 **Enable animations**. This runs `omarchy toggle animations on`, which also lifts
@@ -62,7 +67,8 @@ the toggle's hold on blur and shadows.
 
 The preview follows Hyprland's rules for each style, so an opening window uses
 its size, opacity and neighbour animations together. It is still an
-approximation of the compositor.
+approximation of the compositor. While animations are turned off, the preview
+stays still until you press **Replay**.
 
 ## Custom Presets
 
@@ -112,7 +118,8 @@ non-regular files and configurations over 1 MiB.
 **Reset all** removes the managed block. **Restore backup** replaces the
 **entire file**, including unrelated edits, with the snapshot from the
 previous save at `~/.config/hypr/looknfeel.lua.omamotion.bak`. It lists the
-lines that will change before you confirm. The replaced file becomes the new
+lines that will change before you confirm, and stops if the file changes in the
+meantime. The replaced file becomes the new
 backup, so restoring again undoes it.
 
 The launcher entry is `~/.local/share/applications/omamotion.desktop`.

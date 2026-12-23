@@ -26,6 +26,11 @@ Canvas {
     onP1yChanged: requestPaint()
     onP2xChanged: requestPaint()
     onP2yChanged: requestPaint()
+    Connections {
+        target: Commons.Color
+        function onForegroundChanged() { root.requestPaint() }
+        function onAccentChanged() { root.requestPaint() }
+    }
 
     // Plot geometry -------------------------------------------------------
     readonly property real padL: 34
@@ -132,7 +137,7 @@ Canvas {
         property real t: 0
         interval: 16
         repeat: true
-        running: root.visible && root.enabled
+        running: root.visible && root.enabled && !Style.reduceMotion
         onTriggered: {
             t += interval / Math.max(120, root.sweepMs)
             if (t >= 1) { t = 0; pauseRestart.restart() }

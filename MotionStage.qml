@@ -43,21 +43,33 @@ Rectangle {
     readonly property real holdEnd: 1000
     property real clock: -leadIn
 
-    function replay() { clock = -leadIn }
-    onSceneChanged: replay()
-    onPlaylistChanged: { turn = 0; replay() }
+    // With animations turned off, show the result and play only when asked.
+    property bool parked: false
+
+    function replay() { parked = false; clock = -leadIn }
+    function restart() {
+        replay()
+        if (Style.reduceMotion) park()
+    }
+    function park() { parked = true; clock = total }
+
+    readonly property bool reduceMotion: Style.reduceMotion
+    onReduceMotionChanged: restart()
+    onSceneChanged: restart()
+    onPlaylistChanged: { turn = 0; restart() }
+    Component.onCompleted: restart()
 
     FrameAnimation {
-        running: root.visible && root.width > 0
+        running: root.visible && root.width > 0 && !root.parked
         onTriggered: {
             // Slow motion applies to the motion, not to the pauses around it.
             var moving = root.clock >= 0 && root.clock < root.total
             // A stalled frame must not skip the motion it is meant to show.
             root.clock += Math.min(50, frameTime * 1000) * (moving ? root.rate : 1)
-            if (root.clock > root.total + root.holdEnd) {
-                root.turn++
-                root.replay()
-            }
+            if (root.clock <= root.total + root.holdEnd) return
+            if (Style.reduceMotion) { root.park(); return }
+            root.turn++
+            root.replay()
         }
     }
 
@@ -65,7 +77,7 @@ Rectangle {
     function at(name) {
         var part = cast[name]
         if (!part || clock < 0) return 0
-        if (part.ms <= 0 || clock >= part.ms) return 1
+        if (parked || part.ms <= 0 || clock >= part.ms) return 1
         return part.solver.at(clock / part.ms)
     }
     function styleOf(name) { return cast[name] ? cast[name].style : "" }

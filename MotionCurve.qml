@@ -18,6 +18,10 @@ Canvas {
     onLineColorChanged: requestPaint()
     onWidthChanged: requestPaint()
     onHeightChanged: requestPaint()
+    Connections {
+        target: Commons.Color
+        function onForegroundChanged() { root.requestPaint() }
+    }
 
     onPaint: {
         var ctx = getContext("2d")

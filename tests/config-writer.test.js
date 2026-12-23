@@ -46,31 +46,12 @@ assert.strictEqual(mode(file("cfg.lua")), "640")
 assert.strictEqual(fs.readFileSync(file("cfg.lua.omamotion.bak"), "utf8"), "original\n")
 assert.strictEqual(mode(file("cfg.lua.omamotion.bak")), "640")
 
-// Restore puts the pre-write contents back.
-assert.strictEqual(run("restore", file("cfg.lua"), 0).status, 0)
+// The studio restores by writing the backup it showed. The replaced file becomes
+// the backup, so doing it again undoes the restore.
+assert.strictEqual(run("checked", file("cfg.lua"), 9, "original\n" + "new body\n").status, 0)
 assert.strictEqual(fs.readFileSync(file("cfg.lua"), "utf8"), "original\n")
 assert.strictEqual(mode(file("cfg.lua")), "640")
-
-// The replaced file becomes the backup, so restoring again undoes a restore.
 assert.strictEqual(fs.readFileSync(file("cfg.lua.omamotion.bak"), "utf8"), "new body\n")
-assert.strictEqual(run("restore", file("cfg.lua"), 0).status, 0)
-assert.strictEqual(fs.readFileSync(file("cfg.lua"), "utf8"), "new body\n")
-assert.strictEqual(fs.readFileSync(file("cfg.lua.omamotion.bak"), "utf8"), "original\n")
-
-// A deleted config can still be restored.
-fs.unlinkSync(file("cfg.lua"))
-assert.strictEqual(run("restore", file("cfg.lua"), 0).status, 0)
-assert.strictEqual(fs.readFileSync(file("cfg.lua"), "utf8"), "original\n")
-
-// A current file too big to snapshot whole is not replaced, and the backup
-// survives the refusal.
-fs.writeFileSync(file("cfg.lua"), "x".repeat(1048577))
-assert.strictEqual(run("restore", file("cfg.lua"), 0).status, 19)
-assert.strictEqual(fs.statSync(file("cfg.lua")).size, 1048577)
-assert.strictEqual(fs.readFileSync(file("cfg.lua.omamotion.bak"), "utf8"), "original\n")
-
-// Restoring with no backup fails instead of clobbering the file.
-assert.strictEqual(run("restore", file("absent.lua"), 0).status, 14)
 
 // A file we create ourselves gets ordinary config permissions.
 assert.strictEqual(run("install", file("new.lua"), bytes("fresh\n"), "fresh\n").status, 0)
@@ -107,11 +88,10 @@ assert.strictEqual(fs.readFileSync(file("outside"), "utf8"), "PRIVATE\n")
 assert.strictEqual(fs.lstatSync(file("live.lua.omamotion.bak")).isSymbolicLink(), false)
 assert.strictEqual(fs.readFileSync(file("live.lua.omamotion.bak"), "utf8"), "original\n")
 
-// Restoring from a symlinked backup is refused rather than followed.
+// A symlinked backup cannot be read for restoring either.
 fs.unlinkSync(file("live.lua.omamotion.bak"))
 fs.symlinkSync(file("outside"), file("live.lua.omamotion.bak"))
-assert.strictEqual(run("restore", file("live.lua"), 0).status, 16)
-assert.strictEqual(fs.readFileSync(file("live.lua"), "utf8"), "new\n")
+assert.strictEqual(run("read", file("live.lua.omamotion.bak"), 0).status, 11)
 fs.unlinkSync(file("live.lua.omamotion.bak"))
 
 // --- guarded reads --------------------------------------------------------
@@ -163,9 +143,6 @@ assert.strictEqual(fs.readFileSync(live + ".omamotion.bak", "utf8"), "prior")
 assert.strictEqual(run("checked", live, bytes(utf8), utf8 + "newer").status, 0)
 assert.strictEqual(fs.readFileSync(live, "utf8"), utf8)
 assert.strictEqual(run("checked", live, 0, utf8).status, 0)
-assert.strictEqual(fs.readFileSync(live, "utf8"), "")
-fs.writeFileSync(live + ".omamotion.bak", "x".repeat(1048577))
-assert.notStrictEqual(run("restore", live, 0).status, 0)
 assert.strictEqual(fs.readFileSync(live, "utf8"), "")
 
 // No staging files are left behind by any of the above.
