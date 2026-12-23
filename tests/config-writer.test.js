@@ -251,6 +251,24 @@ assert.strictEqual(run("install", file("entry.desktop"), bytes("new\n"), "new\n"
 assert.strictEqual(fs.readFileSync(file("entry.desktop"), "utf8"), "new\n")
 assert.strictEqual(fs.existsSync(file("entry.desktop.omamotion.bak")), false)
 
+// Disabling and removing the plugin both run this command. It goes by what the
+// launcher entry holds at that moment, not by what was read earlier.
+const service = fs.readFileSync(path.join(__dirname, "..", "Service.qml"), "utf8")
+const removal = JSON.parse(service.match(/execDetached\(\["sh", "-c",\s*("(?:[^"\\]|\\.)*")/)[1])
+const marker = JSON.parse(service.match(/string marker: (".*")/)[1])
+const launcher = file("omamotion.desktop")
+const removeEntry = () => spawnSync("sh", ["-c", removal, "omamotion-entry", launcher, marker], { timeout: 5000 })
+fs.writeFileSync(launcher, "[Desktop Entry]\nName=Mine\n")
+removeEntry()
+assert.strictEqual(fs.readFileSync(launcher, "utf8"), "[Desktop Entry]\nName=Mine\n")
+fs.writeFileSync(launcher, "[Desktop Entry]\n" + marker + "\n")
+removeEntry()
+assert.strictEqual(fs.existsSync(launcher), false)
+fs.writeFileSync(file("elsewhere.desktop"), marker + "\n")
+fs.symlinkSync(file("elsewhere.desktop"), launcher)
+removeEntry()
+assert.ok(fs.lstatSync(launcher).isSymbolicLink() && fs.existsSync(file("elsewhere.desktop")))
+
 // The helper resolves its tools from a fixed PATH, so a hostile PATH entry
 // cannot stand in for dd, mktemp or mv.
 const evil = path.join(work, "evilbin")
