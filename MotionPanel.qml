@@ -184,8 +184,9 @@ Item {
     SafeFile {
         id: currentReader
         path: root.configPath
-        // Restoring goes ahead only if the file is still the one reviewed.
-        checkChanges: readCode !== 24
+        // Restoring goes ahead only if the file is still the one reviewed,
+        // or still missing if there was none.
+        checkChanges: true
         onWritten: function (ok, message) { root.onConfigRestored(ok, message) }
         onLoaded: function (ok, text, message) {
             // Code 24: there is no current file, so the backup only adds lines.
