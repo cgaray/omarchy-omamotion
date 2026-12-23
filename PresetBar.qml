@@ -7,7 +7,6 @@ import qs.Commons as Commons
 import qs.Ui
 import "MotionState.js" as MotionState
 import "LuaConfig.js" as LuaConfig
-import "Bezier.js" as BezierLib
 import "PresetStore.js" as PresetStore
 
 // Preset picker for the bar. The final row opens the full studio.
@@ -21,7 +20,6 @@ Panel {
     property string fileText: ""
     property var state: null
     property var hoveredPreset: null
-    property real previewProgress: 0
     property string saveStatus: "Loading settings…"
 
     implicitWidth: button.implicitWidth
@@ -37,6 +35,8 @@ Panel {
             rows.push({ name: custom.name, desc: "Saved preset", state: custom.state })
         return rows
     }
+    // The hovered row is replaced along with the rest.
+    onItemsChanged: hoveredPreset = null
     readonly property int activeIndex: {
         if (!state) return -1
         var current = LuaConfig.generateBody(state)
@@ -45,17 +45,6 @@ Panel {
         return -1
     }
     readonly property string activeVibe: activeIndex < 0 ? "" : items[activeIndex].name
-    readonly property var previewEntry: {
-        if (!hoveredPreset) return null
-        var a = hoveredPreset.state.animations
-        return a.workspaces && a.workspaces.enabled ? a.workspaces : a.windowsIn
-    }
-    readonly property var easing: {
-        var curve = previewEntry && hoveredPreset.state.curves[previewEntry.bezier]
-            || MotionState.STOCK_CURVES.easeOutQuint
-        return BezierLib.fromPoints(curve.p1, curve.p2)
-    }
-
     function reloadState(ok, text, message) {
         var result = ok ? LuaConfig.readState(text) : { error: message }
         saveStatus = result.error
@@ -72,18 +61,6 @@ Panel {
     function openStudio() {
         if (bar) bar.run("omarchy-shell shell toggle io.github.cgaray.omamotion")
         root.close()
-    }
-
-    Timer {
-        id: previewTimer
-        interval: 16
-        repeat: true
-        running: root.opened && root.hoveredPreset !== null
-        onTriggered: {
-            root.previewProgress += interval / (root.previewEntry && root.previewEntry.speed ? Math.max(140, root.previewEntry.speed * 100) : 480)
-            if (root.previewProgress >= 1) root.previewProgress = 0
-            previewCanvas.requestPaint()
-        }
     }
 
     // No FileView on looknfeel.lua: it would open and load the file before
@@ -190,218 +167,113 @@ Panel {
         owner: root
         bar: root.bar
         open: root.opened
-        contentWidth: Style.space(380)
+        contentWidth: Style.space(440)
         // Reserve space for KeyboardPanel's surface insets.
         contentHeight: contentColumn.implicitHeight + Style.space(28)
 
         Column {
             id: contentColumn
             width: parent.width
-            spacing: Style.space(2)
+            spacing: Style.space(12)
 
-            Text {
-                text: "Motion"
+            component Label: Text {
+                textFormat: Text.PlainText
                 color: Commons.Color.foreground
                 font.family: Style.font.family
-                font.pixelSize: Style.font.heading
-                font.weight: Font.DemiBold
-            }
-            Text {
-                width: parent.width
-                textFormat: Text.PlainText
-                text: root.saveStatus
-                visible: text !== ""
+                font.pixelSize: Style.font.body
                 wrapMode: Text.WordWrap
-                color: Commons.Color.muted
-                font.family: Style.font.family
-                font.pixelSize: Style.font.caption
             }
 
-            Text {
+            Item {
+                width: parent.width
+                height: title.implicitHeight
+                Label {
+                    id: title
+                    text: "Motion"
+                    font.pixelSize: Style.font.heading
+                    font.weight: Font.Bold
+                }
+                Label {
+                    anchors.right: parent.right
+                    anchors.baseline: title.baseline
+                    text: root.hoveredPreset ? root.hoveredPreset.name
+                        : root.activeVibe || (root.state ? "Custom" : "")
+                    color: Commons.Color.accent
+                }
+            }
+
+            MotionStage {
+                width: parent.width
+                height: width * 9 / 16
+                radius: Math.min(Style.cornerRadius, 12)
+                visible: root.opened
+                spec: ({ state: root.hoveredPreset ? root.hoveredPreset.state
+                                : root.state || MotionState.defaultState() })
+                playlist: ["windowsIn", "workspaces", "layersIn", "windowsOut"]
+            }
+
+            Label {
+                width: parent.width
+                text: root.saveStatus
+                visible: text !== ""
+                color: Qt.alpha(Commons.Color.foreground, 0.65)
+                font.pixelSize: Style.font.caption
+            }
+            Label {
                 width: parent.width
                 visible: animationStatus.off
-                textFormat: Text.PlainText
                 text: animationStatus.message
-                wrapMode: Text.WordWrap
                 color: Commons.Color.urgent
-                font.family: Style.font.family
-                font.pixelSize: Style.font.caption
+                font.pixelSize: Style.font.bodySmall
             }
             Button {
                 visible: animationStatus.off
                 enabled: !animationStatus.enabling
+                bordered: true
                 text: "Enable animations"
                 onClicked: animationStatus.enable()
             }
 
-            Row {
-                id: pickerRow
+            Flickable {
+                id: presetList
                 width: parent.width
-                spacing: Style.space(3)
+                height: Math.min(presetGrid.implicitHeight, Style.space(300))
+                contentWidth: width
+                contentHeight: presetGrid.implicitHeight
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: ScrollBar {}
 
-                Flickable {
-                    id: presetList
-                    width: (parent.width - pickerRow.spacing) * 0.60
-                    height: Math.min(presetColumn.implicitHeight, Style.space(300))
-                    contentWidth: width
-                    contentHeight: presetColumn.implicitHeight
-                    clip: true
-                    boundsBehavior: Flickable.StopAtBounds
-                    ScrollBar.vertical: ScrollBar {}
+                Grid {
+                    id: presetGrid
+                    columns: 2
+                    spacing: Style.space(8)
 
-                    Column {
-                        id: presetColumn
-                        width: presetList.width
-                        spacing: Style.space(2)
-
-                        Repeater {
-                            model: root.items
-
-                            delegate: Rectangle {
-                                required property var modelData
-                                required property int index
-                                width: presetColumn.width
-                                height: presetText.implicitHeight + Style.space(4)
-                                radius: 6
-                                color: hover.containsMouse
-                                    ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.08)
-                                    : "transparent"
-                                border.width: root.activeIndex === index ? 2 : 1
-                                border.color: root.activeIndex === index
-                                    ? Commons.Color.accent
-                                    : Qt.rgba(Commons.Color.foreground.r, Commons.Color.foreground.g, Commons.Color.foreground.b, 0.22)
-
-                                MouseArea {
-                                    id: hover
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    cursorShape: Qt.PointingHandCursor
-                                    onEntered: {
-                                        root.hoveredPreset = modelData
-                                        root.previewProgress = 0
-                                        previewTimer.restart()
-                                        previewCanvas.requestPaint()
-                                    }
-                                    onExited: {
-                                        if (root.hoveredPreset !== modelData) return
-                                        previewTimer.stop()
-                                        root.hoveredPreset = null
-                                        previewCanvas.requestPaint()
-                                    }
-                                    enabled: !!root.state && !configWriter.busy
-                                    onClicked: root.applyItem(modelData)
-                                }
-
-                                Column {
-                                    id: presetText
-                                    anchors.left: parent.left
-                                    anchors.right: parent.right
-                                    anchors.margins: Style.space(3)
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    spacing: Style.space(1)
-
-                                    Text {
-                                        text: modelData.name
-                                        // Saved preset names come from presets.json;
-                                        // AutoText would sniff them as rich text.
-                                        textFormat: Text.PlainText
-                                        elide: Text.ElideRight
-                                        width: parent.width
-                                        color: root.activeIndex === index ? Commons.Color.accent : Commons.Color.foreground
-                                        font.family: Style.font.family
-                                        font.pixelSize: Style.font.body
-                                        font.weight: Font.DemiBold
-                                    }
-                                    Text {
-                                        width: parent.width
-                                        text: modelData.desc
-                                        textFormat: Text.PlainText
-                                        color: Commons.Color.muted
-                                        font.family: Style.font.family
-                                        font.pixelSize: Style.font.caption
-                                        wrapMode: Text.WordWrap
-                                    }
-                                }
+                    Repeater {
+                        model: root.items
+                        PresetCard {
+                            required property var modelData
+                            required property int index
+                            width: (presetList.width - presetGrid.spacing) / 2
+                            name: modelData.name
+                            description: modelData.desc
+                            motionState: modelData.state
+                            active: root.activeIndex === index
+                            enabled: !!root.state && !configWriter.busy
+                            onHoveredChanged: {
+                                if (hovered) root.hoveredPreset = modelData
+                                else if (root.hoveredPreset === modelData) root.hoveredPreset = null
                             }
+                            onChosen: root.applyItem(modelData)
                         }
-                    }
-                }
-
-                Item {
-                    width: parent.width - presetList.width - pickerRow.spacing
-                    height: presetList.height
-
-                    Canvas {
-                        id: previewCanvas
-                        visible: !!root.hoveredPreset
-                        anchors.fill: parent
-
-                        onPaint: {
-                            var ctx = getContext("2d")
-                            var w = width
-                            var h = height
-                            var gap = Style.space(3)
-                            var previewStyle = root.previewEntry && root.previewEntry.style
-                                ? root.previewEntry.style : ""
-                            var vertical = previewStyle.indexOf("vert") !== -1
-                            var workspaceWidth = vertical ? w : (w - gap) / 2
-                            var workspaceHeight = vertical ? (h - gap) / 2 : h - Style.space(4)
-                            var eased = !root.hoveredPreset
-                                ? 0.5
-                                : (!root.previewEntry || !root.previewEntry.enabled ? 1 : root.easing.at(root.previewProgress))
-
-                            ctx.clearRect(0, 0, w, h)
-                            ctx.lineWidth = 1
-                            ctx.strokeStyle = Qt.rgba(Commons.Color.foreground.r, Commons.Color.foreground.g, Commons.Color.foreground.b, 0.2)
-                            ctx.fillStyle = Qt.rgba(Commons.Color.foreground.r, Commons.Color.foreground.g, Commons.Color.foreground.b, 0.04)
-                            ctx.fillRect(0, 0, workspaceWidth, workspaceHeight)
-                            ctx.strokeRect(0.5, 0.5, workspaceWidth - 1, workspaceHeight - 1)
-                            if (vertical) {
-                                ctx.fillRect(0, workspaceHeight + gap, workspaceWidth, workspaceHeight)
-                                ctx.strokeRect(0.5, workspaceHeight + gap + 0.5, workspaceWidth - 1, workspaceHeight - 1)
-                            } else {
-                                ctx.fillRect(workspaceWidth + gap, 0, workspaceWidth, workspaceHeight)
-                                ctx.strokeRect(workspaceWidth + gap + 0.5, 0.5, workspaceWidth - 1, workspaceHeight - 1)
-                            }
-
-                            ctx.fillStyle = Commons.Color.muted
-                            ctx.font = Math.max(9, Style.font.caption) + "px sans-serif"
-                            ctx.fillText("1", 5, 13)
-                            if (vertical) ctx.fillText("2", 5, workspaceHeight + gap + 13)
-                            else ctx.fillText("2", workspaceWidth + gap + 5, 13)
-
-                            var windowWidth = vertical ? workspaceWidth * 0.52 : workspaceWidth * 0.58
-                            var windowHeight = workspaceHeight * 0.5
-                            var x = vertical ? (workspaceWidth - windowWidth) / 2 : workspaceWidth * 0.18
-                            var y = (workspaceHeight - windowHeight) / 2 + 2
-                            if (vertical) {
-                                y += (workspaceHeight + gap) * eased
-                            } else {
-                                x += (workspaceWidth + gap) * eased
-                            }
-                            ctx.fillStyle = Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.24)
-                            ctx.strokeStyle = Commons.Color.accent
-                            ctx.fillRect(x, y, windowWidth, windowHeight)
-                            ctx.strokeRect(x + 0.5, y + 0.5, windowWidth - 1, windowHeight - 1)
-                        }
-                    }
-
-                    Text {
-                        anchors.centerIn: parent
-                        text: "Hover a preset"
-                        color: Commons.Color.muted
-                        font.family: Style.font.family
-                        font.pixelSize: Style.font.caption
-                        visible: !root.hoveredPreset
                     }
                 }
             }
 
-            PanelSeparator { width: parent.width }
-
             Button {
                 width: parent.width
-                text: "Open full motion studio"
+                bordered: true
+                text: "Open motion studio"
                 onClicked: root.openStudio()
             }
         }
