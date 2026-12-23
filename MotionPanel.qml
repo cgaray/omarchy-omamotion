@@ -18,20 +18,31 @@ Item {
     // ---- plugin lifecycle ---------------------------------------------------
     property bool closingFromHost: false
     property var shell: null
+    // Our service, which outlives the studio.
+    property var service: null
 
     function open(payloadJson) {
         closingFromHost = false
         restoreDiff = null
         lockReason = "Loading settings…"
         window.visible = true
-        configWriter.read()
+        stockMotion.read()
         configWriter.probe()
-        presetFile.load()
-        animationStatus.check()
         focusScope.forceActiveFocus()
     }
 
     function close() {
+        // The shell destroys the studio next, so hand over an unsaved edit.
+        if ((saveTimer.running || heldSave) && !configLocked) {
+            var text = LuaConfig.applyToText(fileText, LuaConfig.generateBody(state))
+            // Nothing to do if the edit was undone, unless a save is under way.
+            if (text !== fileText || configWriter.busy) {
+                if (service && service.saveConfig) service.saveConfig(text)
+                else configWriter.write(text)
+            }
+        }
+        saveTimer.stop()
+        heldSave = false
         closingFromHost = true
         window.visible = false
         closingFromHost = false
@@ -114,14 +125,29 @@ Item {
     readonly property string configPath:
         Quickshell.env("HOME") + "/.config/hypr/looknfeel.lua"
 
+    readonly property var configWriter: service && service.configFile ? service.configFile : ownWriter
     SafeFile {
-        id: configWriter
+        id: ownWriter
         checkChanges: true
         path: root.configPath
-        onLoaded: function (ok, text, message) { root.ingestDisk(ok, text, message) }
-        onWritten: function (ok, message) { root.onConfigWritten(ok, message) }
-        onRestored: function (ok, message) { root.onConfigRestored(ok, message) }
-        onProbed: function (available) { root.backupAvailable = available }
+    }
+    Connections {
+        target: root.configWriter
+        function onLoaded(ok, text, message) { root.ingestDisk(ok, text, message) }
+        function onWritten(ok, message) { root.onConfigWritten(ok, message) }
+        function onProbed(available) { root.backupAvailable = available }
+    }
+
+    StockMotion {
+        id: stockMotion
+        onReady: { root.readConfig(); presetFile.load() }
+    }
+
+    // A save from the previous session may still be on its way to the disk.
+    property bool readWhenWritten: false
+    function readConfig() {
+        readWhenWritten = configWriter.busy
+        if (!readWhenWritten) configWriter.read()
     }
 
     PresetFile {
@@ -143,7 +169,7 @@ Item {
         }
     }
 
-    AnimationStatus { id: animationStatus }
+    AnimationStatus { id: animationStatus; active: window.visible }
 
     // Reads both sides of the restore preview fresh from disk.
     SafeFile {
@@ -158,6 +184,9 @@ Item {
     SafeFile {
         id: currentReader
         path: root.configPath
+        // Restoring goes ahead only if the file is still the one reviewed.
+        checkChanges: readCode !== 24
+        onWritten: function (ok, message) { root.onConfigRestored(ok, message) }
         onLoaded: function (ok, text, message) {
             // Code 24: there is no current file, so the backup only adds lines.
             if ((!ok && readCode !== 24) || LuaConfig.exceedsLimit(text)) {
@@ -228,11 +257,17 @@ Item {
         var body = LuaConfig.generateBody(root.state)
         var nextText = LuaConfig.applyToText(root.fileText, body)
         root.pendingRemoval = false
+        if (nextText === fileText) {
+            // Writing it again would replace the backup with the same text.
+            root.statusText = "Saved"
+            return
+        }
         root.statusText = "Saving..."
         configWriter.write(nextText)
     }
 
     function onConfigWritten(ok, message) {
+        if (readWhenWritten) { readConfig(); return }
         if (!ok) {
             saveTimer.stop()
             root.lockReason = "Save failed — " + message
@@ -261,7 +296,7 @@ Item {
         if (configWriter.busy) return
         saveTimer.stop()
         lockReason = "Reloading settings…"
-        configWriter.read()
+        readConfig()
     }
 
     // A save during the review would replace the backup being reviewed, so
@@ -287,7 +322,7 @@ Item {
         heldSave = false
         saveTimer.stop()
         root.statusText = "Restoring backup..."
-        configWriter.restore()
+        currentReader.write(backupReader.readText)
     }
 
     function ingestDisk(ok, text, message) {
@@ -295,7 +330,9 @@ Item {
         root.lockReason = result.error
         root.fileText = configLocked ? "" : text
         root.state = result.state || MotionState.defaultState()
-        root.statusText = lockReason || loadedNote || (result.found ? "Saved" : "Using desktop defaults")
+        root.statusText = lockReason || loadedNote
+            || (result.upgraded ? "Some styles here are not supported by Hyprland. Your next change replaces them."
+                : result.found ? "Saved" : "Using desktop defaults")
         root.loadedNote = ""
         refreshExtraLeaves()
         if (!root.state.curves[activeCurve]) activeCurve = "easeOutQuint"
@@ -434,12 +471,13 @@ Item {
         saveTimer.stop()          // a pending save must not resurrect the block
         var nextText = LuaConfig.applyToText(fileText, null)
         root.pendingRemoval = true
+        var changed = nextText !== fileText
         state = MotionState.defaultState()
         refreshExtraLeaves()
         selectCurve("easeOutQuint")
         selectedLeaf = "windowsIn"
-        statusText = "Removing managed block..."
-        configWriter.write(nextText)
+        statusText = changed ? "Removing managed block..." : "Using desktop defaults"
+        if (changed) configWriter.write(nextText)
     }
 
     // ---- building blocks ---------------------------------------------------------
@@ -802,7 +840,7 @@ Item {
                                 width: presetStrip.cardWidth
                                 name: modelData.name
                                 description: "Saved preset"
-                                motionState: modelData.state
+                                motionState: MotionState.completed(modelData.state)
                                 editable: !presetFile.busy
                                 active: root.activeVibe === "" && root.activeCustom === modelData.name
                                 enabled: !root.configLocked && !configWriter.busy

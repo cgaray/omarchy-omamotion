@@ -67,11 +67,23 @@ function readState(text) {
     try {
         var state = parseBody(text.substring(block.begin + BEGIN.length, block.end - END.length))
         if (!PresetStore.validState(state)) throw new Error("Invalid animation settings")
-        MotionState.fillWorkspaceDefaults(state)
-        return { found: true, state: state, error: "" }
+        var upgraded = MotionState.upgrade(state)
+        return { found: true, state: state, error: "", upgraded: upgraded }
     } catch (err) {
         return { found: true, state: null, error: String(err) }
     }
+}
+
+// The motion settings in Omarchy's own looknfeel.lua, or null when they are not
+// in a form we understand. The rest of that file is not ours to interpret.
+function readStock(text) {
+    if (exceedsLimit(text)) return null
+    var calls = String(text).match(/^hl\.(?:curve|animation)\(.*\)(?=\s*(?:--.*)?$)/gm)
+    if (!calls) return null
+    try {
+        var state = parseBody(calls.join("\n"))
+        return PresetStore.validState(state) ? state : null
+    } catch (err) { return null }
 }
 
 // Only the two calls we generate are allowed here. Consume every token so

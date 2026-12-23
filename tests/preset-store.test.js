@@ -279,4 +279,67 @@ assert.ok(filled.animations.windowsIn && filled.curves.quick)
 filled.curves.linear.p1[0] = 0.5
 assert.strictEqual(sparse.curves.linear.p1[0], 0)
 
+// --- styles Hyprland accepts -------------------------------------------------------
+
+// Port of CHyprAnimationManager::styleValidInConfigVar.
+function hyprlandAccepts(leaf, style) {
+  if (style === "") return true
+  const percent = () => !style.includes("%") || /^\s*\d/.test(style.slice(style.lastIndexOf(" ")))
+  if (leaf.startsWith("window"))
+    return style.startsWith("slide") || /^gnomed?$/.test(style) || (style.startsWith("popin") && percent())
+  if (/^(workspaces|specialWorkspace)/.test(leaf))
+    return style === "fade" || (style.startsWith("slide") && percent())
+  if (leaf.endsWith("angle")) return style === "loop" || style === "once"
+  if (leaf.startsWith("layers"))
+    return style === "fade" || style.startsWith("slide") || (style.startsWith("popin") && percent())
+  return false
+}
+for (const leaf of [...motion.LEAVES.map((m) => m.leaf), ...Object.keys(motion.EXTRA_LEAVES)]) {
+  const { family } = motion.leafMeta(leaf)
+  const simple = (motion.simpleStylesFor(family) || []).map((pair) => pair[0])
+  for (const style of [...motion.stylesFor(family), ...simple])
+    assert.ok(hyprlandAccepts(leaf, style), `${leaf} offers "${style}"`)
+}
+for (const { id } of motion.VIBES)
+  for (const [leaf, entry] of Object.entries(motion.applyPreset(motion.defaultState(), id).animations))
+    assert.ok(hyprlandAccepts(leaf, entry.style || ""), `${id} sets ${leaf} to "${entry.style}"`)
+
+// Styles earlier versions offered still load, as the closest accepted one.
+const outdated = motion.defaultState()
+outdated.animations.windows.style = "fade"
+outdated.animations.windowsIn.style = "popin 87% fade"
+outdated.animations.windowsOut.style = "slide fade"
+outdated.animations.workspaces.style = "swipe"
+const upgradedRead = lua.readState(lua.applyToText("", lua.generateBody(outdated)))
+assert.strictEqual(upgradedRead.error, "")
+assert.strictEqual(upgradedRead.upgraded, true)
+const styleOf = (leaf) => upgradedRead.state.animations[leaf].style
+assert.deepStrictEqual(["windows", "windowsIn", "windowsOut", "workspaces"].map(styleOf),
+                       ["", "popin 87%", "slide", "slide"])
+assert.strictEqual(lua.readState(lua.applyToText("", lua.generateBody(upgradedRead.state))).upgraded, false)
+assert.strictEqual(store.parse(JSON.stringify([{ name: "Old", state: outdated }])).presets[0].state.animations.workspaces.style, "slide")
+
+// --- defaults of the installed Omarchy ----------------------------------------------
+
+// Runs last: it replaces the built-in defaults.
+const shipped = `hl.config({ decoration = { rounding = 0 } })
+hl.curve("quick", { type = "bezier", points = { { 0.2, 0 }, { 0.1, 1 } } })
+  hl.animation({ leaf = "border", enabled = true, speed = 99, bezier = "default" })
+hl.animation({ leaf = "windowsIn", enabled = true, speed = 3.28, bezier = "easeOutQuint", style = "popin 87%" })  -- note
+hl.animation({ leaf = "workspaces", enabled = false })
+hl.animation({ leaf = "monitorAdded", enabled = false })
+`
+assert.strictEqual(lua.readStock("hl.config({})"), null)
+assert.strictEqual(lua.readStock('hl.animation({ leaf = "windows", enabled = maybe })'), null)
+assert.strictEqual(lua.readStock('hl.animation({ leaf = "windows", enabled = true, speed = 999, bezier = "default" })'), null)
+motion.useStock(lua.readStock(shipped))
+const stock = motion.defaultState()
+assert.strictEqual(stock.animations.windowsIn.speed, 3.28)
+assert.strictEqual(stock.animations.border.speed, 5.39, "indented lines are inside something else")
+assert.strictEqual(stock.animations.workspaces.speed, 2, "keeps a speed for turning it on")
+assert.strictEqual(stock.animations.monitorAdded, undefined)
+assert.strictEqual(stock.curves.quick.p1[0], 0.2)
+assert.strictEqual(motion.currentVibe(stock), "Balanced")
+assert.strictEqual(motion.applyPreset(stock, "Snappy").animations.windowsIn.speed, 1.64)
+
 console.log("preset-store tests passed")

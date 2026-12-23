@@ -9,6 +9,10 @@ import "MotionState.js" as MotionState
 QtObject {
     id: status
 
+    // Every bar has a picker, so ask only while one is on screen.
+    property bool active: false
+    onActiveChanged: if (active) check()
+
     property bool off: false
     property bool enabling: false
     // An enable attempt finished and has not taken effect.
@@ -55,10 +59,9 @@ QtObject {
 
     property Connections reloads: Connections {
         target: Hyprland
+        enabled: status.active
         function onRawEvent(event) {
             if (event && String(event.name) === "configreloaded") status.check()
         }
     }
-
-    Component.onCompleted: check()
 }

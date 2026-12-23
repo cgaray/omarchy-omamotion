@@ -2,7 +2,8 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 
-// Install the launcher entry used by the application menu.
+// Install the launcher entry used by the application menu, and finish saves
+// the studio started.
 // Only entries carrying the X-OmaMotion-Managed marker are changed.
 QtObject {
   id: root
@@ -42,10 +43,14 @@ QtObject {
     path: root.dest
     keepBackup: false
     onLoaded: function (ok, text, message) {
+      // Only a missing file may be created. One we could not read might be
+      // someone else's.
+      if (!ok && readCode !== 24) return
       root.existingText = ok ? text : ""
       root.existingIn = true
       root.installDesktopEntry()
     }
+    onWritten: function (ok, message) { if (ok) root.existingText = readText }
   }
 
   // A .desktop file is line-oriented, so a newline reaching a value would
@@ -76,8 +81,37 @@ QtObject {
     if (installed || !dir) return
     installed = true
     sourceDir = String(dir)
-    templateFile.read()
-    desktopFile.read()
+    settle.start()
+  }
+
+  // On a plugin reload the outgoing service removes its entry in the
+  // background. Look only once that is over, or we would find the entry in
+  // place and leave it to be deleted.
+  property Timer settle: Timer {
+    id: settle
+    interval: 1000
+    onTriggered: { templateFile.read(); desktopFile.read() }
+  }
+
+  // ---- saving on behalf of the studio -----------------------------------------
+  // The shell destroys the studio as soon as it closes, along with any save in
+  // progress. This writer outlives it.
+  property string queuedConfig: ""
+  property SafeFile configFile: SafeFile {
+    id: configFile
+    checkChanges: true
+    path: Quickshell.env("HOME") + "/.config/hypr/looknfeel.lua"
+    onWritten: function (ok, message) {
+      var next = root.queuedConfig
+      root.queuedConfig = ""
+      if (!ok) console.warn("OmaMotion could not save:", message)
+      else if (next !== "") write(next)
+    }
+  }
+
+  function saveConfig(text) {
+    if (configFile.busy) queuedConfig = text
+    else configFile.write(text)
   }
 
   // Reached on disable and on remove alike. rm -f unlinks the path itself,

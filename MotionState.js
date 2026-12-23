@@ -33,7 +33,7 @@ var LEAVES = [
     { leaf: "fadeOut",       family: "fade",        group: "Fades",       enabled: true,  speed: 1.46, bezier: "almostLinear" },
     { leaf: "fade",          family: "fade",        group: "Fades",       enabled: true,  speed: 3.03, bezier: "quick" },
     { leaf: "fadeSwitch",    family: "fadeSwitch",  group: "Fades",       enabled: false },
-    { leaf: "layers",        family: "windows",     group: "Layers",      enabled: true,  speed: 3.81, bezier: "easeOutQuint", style: "" },
+    { leaf: "layers",        family: "layers",      group: "Layers",      enabled: true,  speed: 3.81, bezier: "easeOutQuint", style: "" },
     { leaf: "layersIn",      family: "layers",      group: "Layers",      enabled: true,  speed: 4,    bezier: "easeOutQuint", style: "fade" },
     { leaf: "layersOut",     family: "layers",      group: "Layers",      enabled: true,  speed: 1.5,  bezier: "linear",       style: "fade" },
     { leaf: "fadeLayersIn",  family: "fade",        group: "Layers",      enabled: true,  speed: 1.79, bezier: "almostLinear" },
@@ -72,12 +72,11 @@ var EXTRA_LEAVES = {
 // These are the choices the editor offers, not the limit of what it accepts;
 // see validStyle().
 var STYLES = {
-    "windows":    ["", "fade", "slide", "slide left", "slide right", "slide top", "slide bottom",
+    "windows":    ["", "slide", "slide left", "slide right", "slide top", "slide bottom",
                    "slide next", "slide prev", "slide center", "slidevert",
-                   "popin 60%", "popin 70%", "popin 80%", "popin 87%", "popin 92%", "popin 94%", "popin 95%",
-                   "slide fade", "popin 80% fade", "popin 87% fade"],
-    "layers":     ["", "fade", "slide", "slide fade", "popin 80%", "popin 80% fade"],
-    "workspaces": ["", "fade", "slide", "slidevert", "slidefade 20%", "slidefadevert 20%", "swipe"],
+                   "popin 60%", "popin 70%", "popin 80%", "popin 87%", "popin 92%", "popin 94%", "popin 95%"],
+    "layers":     ["", "fade", "slide", "popin 80%", "popin 90%"],
+    "workspaces": ["", "fade", "slide", "slidevert", "slidefade 20%", "slidefadevert 20%"],
     "angle":      ["", "once", "loop"],
     "fade":       [""],
     "fadeSwitch": [""],
@@ -87,7 +86,18 @@ var STYLES = {
 // Parameterised styles, following Hyprland's own check: any slide variant
 // with an optional direction and percentage, or popin with a percentage.
 var SLIDE_STYLE = /^slide(?:fade)?(?:vert)?(?: [a-z]+)?(?: \d{1,3}%)?$/
-var POPIN_STYLE = /^popin(?: \d{1,3}%)?(?: fade)?$/
+var POPIN_STYLE = /^popin(?: \d{1,3}%)?$/
+
+// Earlier versions offered styles that Hyprland rejects with a config error,
+// leaving the animation unset. Returns the closest style it accepts.
+function acceptedStyle(family, style) {
+    if (family === "windows" || family === "layers") {
+        if (family === "windows" && style === "fade") return ""
+        if (family === "layers" && /^gnomed?$/.test(style)) return ""
+        return style.replace(/^(slide|popin)(.*) fade$/, "$1$2")
+    }
+    return family === "workspaces" && style === "swipe" ? "slide" : style
+}
 
 // The sliders cover SPEED_MIN..SPEED_MAX. Hyprland accepts up to 100, so
 // slower values from an existing config are kept until the slider is moved.
@@ -122,10 +132,11 @@ function extraLeaves(state) {
 function validStyle(leaf, style) {
     var meta = leafMeta(leaf)
     if (!meta || typeof style !== "string") return false
+    style = acceptedStyle(meta.family, style)
     if (stylesFor(meta.family).indexOf(style) !== -1) return true
     if (meta.family === "windows" || meta.family === "layers")
         return SLIDE_STYLE.test(style) || POPIN_STYLE.test(style)
-            || style === "gnome" || style === "gnomed"
+            || (meta.family === "windows" && /^gnomed?$/.test(style))
     if (meta.family === "workspaces") return SLIDE_STYLE.test(style)
     // Nothing is known about this leaf's styles, only what is safe to write.
     if (meta.family === "other") return /^[A-Za-z0-9 _%.-]{1,64}$/.test(style)
@@ -177,6 +188,37 @@ function defaultState() {
         animations[m.leaf] = entry
     }
     return { curves: cloneCurves(STOCK_CURVES), animations: animations }
+}
+
+// Takes over the defaults of the installed Omarchy, for the leaves and curves
+// known here. The state must already be valid.
+function useStock(state) {
+    LEAVES.forEach(function (m) {
+        var entry = state.animations[m.leaf]
+        if (!entry) return
+        m.enabled = entry.enabled
+        if (entry.speed !== undefined) m.speed = entry.speed
+        if (entry.bezier !== undefined) m.bezier = entry.bezier
+        if (m.style !== undefined || entry.style) m.style = entry.style || ""
+    })
+    for (var name in STOCK_CURVES)
+        if (state.curves[name]) STOCK_CURVES[name] = state.curves[name]
+}
+
+// Brings settings saved by earlier versions up to date. Returns whether a
+// style had to be replaced.
+function upgrade(state) {
+    fillWorkspaceDefaults(state)
+    var replaced = false
+    for (var leaf in state.animations) {
+        var entry = state.animations[leaf]
+        if (!entry.style) continue
+        var style = acceptedStyle(leafMeta(leaf).family, entry.style)
+        if (style === entry.style) continue
+        entry.style = style
+        replaced = true
+    }
+    return replaced
 }
 
 // Older Lua blocks and JSON presets stored only the workspace toggle.
@@ -287,15 +329,14 @@ var LEAF_LABELS = {
 // Curated style choices for Simple mode: [token, label] pairs.
 var SIMPLE_STYLES = {
     "windows": [
-        ["", "Plain"], ["fade", "Fade"], ["slide", "Slide"], ["popin 87%", "Pop"],
-        ["slide fade", "Slide & fade"], ["popin 87% fade", "Pop & fade"]
+        ["", "Plain"], ["slide", "Slide"], ["popin 87%", "Pop"]
     ],
     "layers": [
         ["", "Plain"], ["fade", "Fade"], ["slide", "Slide"]
     ],
     "workspaces": [
         ["", "Plain"], ["fade", "Fade"], ["slide", "Slide"],
-        ["slidevert", "Slide vertically"], ["swipe", "Swipe"]
+        ["slidevert", "Slide vertically"]
     ]
 }
 

@@ -21,7 +21,6 @@ QtObject {
     readonly property bool reading: !!readProc && readProc.running
 
     signal written(bool ok, string message)
-    signal restored(bool ok, string message)
     // text is the config's contents, already bounded by the helper.
     signal loaded(bool ok, string text, string message)
     signal probed(bool available)
@@ -72,28 +71,6 @@ QtObject {
         "  exit 0",
         "fi",
         "",
-        "if [ \"$mode\" = restore ]; then",
-        "  [ -e \"$backup\" ] || exit 14",
-        "  [ -f \"$backup\" ] || exit 16",
-        "  rtmp=$(mktemp -- \"$dir/.omamotion.XXXXXX\") || exit 15",
-        "  if ! readguarded \"$backup\" > \"$rtmp\"; then rm -f -- \"$rtmp\"; exit 16; fi",
-        "  [ \"$(stat -c %s -- \"$rtmp\")\" -le 1048576 ] || { rm -f -- \"$rtmp\"; exit 16; }",
-        "  rbits=$(stat -c %a -- \"$backup\" 2>/dev/null) && chmod \"$rbits\" -- \"$rtmp\" 2>/dev/null",
-        "  sync -- \"$rtmp\" 2>/dev/null || sync",
-        "  # The replaced file becomes the backup, so a restore can be undone. If",
-        "  # the install then fails, the staged copy goes back as the backup.",
-        "  if [ -f \"$target\" ]; then",
-        "    btmp=$(mktemp -- \"$dir/.omamotion.XXXXXX\") || { rm -f -- \"$rtmp\"; exit 15; }",
-        "    readguarded \"$target\" > \"$btmp\" && [ \"$(stat -c %s -- \"$btmp\")\" -le 1048576 ] || { rm -f -- \"$rtmp\" \"$btmp\"; exit 19; }",
-        "    bits=$(stat -c %a -- \"$target\" 2>/dev/null) && chmod \"$bits\" -- \"$btmp\" 2>/dev/null",
-        "    mv -fT -- \"$btmp\" \"$backup\" || { rm -f -- \"$rtmp\" \"$btmp\"; exit 19; }",
-        "    if ! mv -fT -- \"$rtmp\" \"$target\"; then mv -fT -- \"$rtmp\" \"$backup\"; exit 17; fi",
-        "    exit 0",
-        "  fi",
-        "  if ! mv -fT -- \"$rtmp\" \"$target\"; then rm -f -- \"$rtmp\"; exit 17; fi",
-        "  exit 0",
-        "fi",
-        "",
         "tmp=$(mktemp -- \"$dir/.omamotion.XXXXXX\") || exit 18",
         "bits=",
         "[ -f \"$target\" ] && { bits=$(stat -c %a -- \"$target\" 2>/dev/null) || bits=; }",
@@ -135,8 +112,7 @@ QtObject {
         if (code === 11) return "target is a symlink — refusing to follow it"
         if (code === 12) return "target is not a regular file"
         if (code === 13) return "config directory is missing"
-        if (code === 14) return "no backup to restore from"
-        if (code === 15 || code === 18) return "could not stage a temporary file"
+        if (code === 18) return "could not stage a temporary file"
         if (code === 19) return "could not snapshot the current file"
         if (code === 20) return "writing the staged file failed"
         if (code === 21) return "staged file was incomplete — original left untouched"
@@ -144,7 +120,7 @@ QtObject {
         if (code === 24) return "config file not found"
         if (code === 26) return "file changed on disk. Reload or reopen to load it."
         if (code === 25) return "backup path is a symlink — refusing to follow it"
-        if (code === 16 || code === 17 || code === 22) return "could not install the new file"
+        if (code === 22) return "could not install the new file"
         return "config helper failed (" + code + ")"
     }
 
@@ -210,35 +186,19 @@ QtObject {
         proc.running = true
     }
 
-    // Swap the snapshot with the current file. Fires restored() when done.
-    function restore() {
-        if (path === "" || busy) {
-            gate.restored(false, "cannot restore right now")
-            return
-        }
-        pendingText = ""
-        mode = "restore"
-        busy = true
-        proc.command = command("restore", 0)
-        proc.stdinEnabled = true
-        proc.running = true
-    }
-
     function finish(code) {
-        var wasRestore = mode === "restore"
         var ok = code === 0
-        if (ok && !wasRestore) readText = pendingText
+        if (ok) readText = pendingText
         busy = false
         pendingText = ""
-        if (wasRestore) gate.restored(ok, ok ? "" : describe(code))
-        else gate.written(ok, ok ? "" : describe(code))
+        gate.written(ok, ok ? "" : describe(code))
     }
 
     // ---- processes --------------------------------------------------------
 
     property Process proc: Process {
         id: proc
-        stdinEnabled: false     // re-armed per run by write()/restore()
+        stdinEnabled: false     // re-armed per run by write()
         onStarted: {
             // proc.write() is Process's stdin, not gate.write() above.
             if (gate.mode === "checked") proc.write(gate.pendingText + gate.readText)

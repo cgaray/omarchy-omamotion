@@ -16,6 +16,9 @@ Rectangle {
     // Offer rename and delete, for presets the user saved.
     property bool editable: false
     readonly property bool hovered: hover.hovered
+    // The keyboard cursor is on this card.
+    property bool hasCursor: false
+    readonly property bool lit: hovered || hasCursor
 
     signal chosen()
     signal renamed(string name)
@@ -26,10 +29,10 @@ Rectangle {
 
     radius: Math.min(Style.cornerRadius, 12)
     color: active ? Qt.alpha(Commons.Color.accent, 0.14)
-         : hovered ? Qt.alpha(Commons.Color.foreground, 0.09)
+         : lit ? Qt.alpha(Commons.Color.foreground, 0.09)
          : Qt.alpha(Commons.Color.foreground, 0.04)
     border.width: active ? 2 : 1
-    border.color: active ? Commons.Color.accent : Qt.alpha(Commons.Color.foreground, hovered ? 0.35 : 0.12)
+    border.color: active ? Commons.Color.accent : Qt.alpha(Commons.Color.foreground, lit ? 0.35 : 0.12)
     implicitHeight: Style.space(68)
     opacity: enabled ? 1 : 0.5
 
@@ -136,7 +139,7 @@ Rectangle {
         width: Style.space(52)
         height: Style.space(36)
         span: 900
-        lineColor: card.active || card.hovered ? Commons.Color.accent : Qt.alpha(Commons.Color.accent, 0.75)
+        lineColor: card.active || card.lit ? Commons.Color.accent : Qt.alpha(Commons.Color.accent, 0.75)
         motions: card.motionState
             ? [MotionState.motionFor(card.motionState, "workspaces")]
                 .filter(function (motion) { return motion.ms > 0 })
