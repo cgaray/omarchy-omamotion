@@ -118,8 +118,8 @@ non-regular files and configurations over 1 MiB.
 **Reset all** removes the managed block. **Restore backup** replaces the
 **entire file**, including unrelated edits, with the snapshot from the
 previous save at `~/.config/hypr/looknfeel.lua.omamotion.bak`. It lists the
-lines that will change before you confirm, and stops if the file changes in the
-meantime. The replaced file becomes the new
+lines that will change before you confirm, and stops if the file changes or appears
+in the meantime. The replaced file becomes the new
 backup, so restoring again undoes it.
 
 The launcher entry is `~/.local/share/applications/omamotion.desktop`.

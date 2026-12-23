@@ -145,6 +145,41 @@ assert.strictEqual(fs.readFileSync(live, "utf8"), utf8)
 assert.strictEqual(run("checked", live, 0, utf8).status, 0)
 assert.strictEqual(fs.readFileSync(live, "utf8"), "")
 
+// A restore reviewed while the config was missing creates it, and leaves the
+// backup alone.
+const late = file("late.lua")
+fs.writeFileSync(late + ".omamotion.bak", "backup\n")
+assert.strictEqual(run("absent", late, 7, "backup\n").status, 0)
+assert.strictEqual(fs.readFileSync(late, "utf8"), "backup\n")
+assert.strictEqual(mode(late), "644")
+assert.strictEqual(fs.readFileSync(late + ".omamotion.bak", "utf8"), "backup\n")
+
+// If a config has appeared since, neither it nor the backup is touched.
+fs.writeFileSync(late, "appeared\n")
+assert.strictEqual(run("absent", late, 7, "backup\n").status, 26)
+assert.strictEqual(fs.readFileSync(late, "utf8"), "appeared\n")
+assert.strictEqual(fs.readFileSync(late + ".omamotion.bak", "utf8"), "backup\n")
+
+// The same holds when it appears after the first check. Hold the helper at
+// each later step with a shell function, and create the file there.
+for (const tool of ["cat", "sync", "mv"]) {
+  fs.unlinkSync(late)
+  const racing = helper.replace("mode=$1",
+    tool + "() { printf 'appeared\\n' > \"$target\"; command " + tool + " \"$@\"; }\nmode=$1")
+  assert.notStrictEqual(racing, helper)
+  const raced = spawnSync("sh", ["-c", racing, "omamotion-file", "absent", late, "7", "1"],
+                          { input: "backup\n" })
+  assert.strictEqual(raced.status, 26, "file created during " + tool)
+  assert.strictEqual(fs.readFileSync(late, "utf8"), "appeared\n")
+  assert.strictEqual(fs.readFileSync(late + ".omamotion.bak", "utf8"), "backup\n")
+}
+
+// A dangling symlink that appears is refused too, not replaced.
+fs.unlinkSync(late)
+fs.symlinkSync(file("nowhere"), late)
+assert.strictEqual(run("absent", late, 7, "backup\n").status, 11)
+assert.ok(fs.lstatSync(late).isSymbolicLink())
+
 // No staging files are left behind by any of the above.
 assert.deepStrictEqual(fs.readdirSync(work).filter((n) => n.startsWith(".omamotion.")), [])
 

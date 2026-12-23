@@ -5,6 +5,7 @@ import "LuaConfig.js" as LuaConfig
 // Bounded, no-follow reads and same-directory atomic replacement.
 // Checked writes compare the last read with the staged backup before
 // replacing either file. Another editor may have saved since we opened.
+// If that read found no file, there must still be none when we write.
 QtObject {
     id: gate
 
@@ -79,6 +80,8 @@ QtObject {
         "case $bits in ''|*[!0-7]*) bits= ;; esac",
         "if [ -n \"$bits\" ]; then chmod \"$bits\" -- \"$tmp\" 2>/dev/null; else chmod 644 -- \"$tmp\" 2>/dev/null; fi",
         "",
+        "if [ \"$mode\" = absent ] && [ -e \"$target\" ]; then rm -f -- \"$tmp\"; exit 26; fi",
+        "",
         "# Checked input is the new bytes followed by the previous file for cmp.",
         "if [ \"$mode\" = checked ]; then",
         "  [ -f \"$target\" ] || { rm -f -- \"$tmp\"; exit 26; }",
@@ -89,6 +92,20 @@ QtObject {
         "sync -- \"$tmp\" 2>/dev/null || sync",
         "got=$(stat -c %s -- \"$tmp\" 2>/dev/null) || got=",
         "if [ \"$got\" != \"$want\" ]; then rm -f -- \"$tmp\"; exit 21; fi",
+        "",
+        "# Nothing was there when the caller looked. Never replace, or snapshot over",
+        "# the backup, a file that has appeared since. -n leaves the stage behind",
+        "# when the target exists, whatever status this version of mv reports.",
+        "if [ \"$mode\" = absent ]; then",
+        "  mv -nT -- \"$tmp\" \"$target\" 2>/dev/null",
+        "  if [ -e \"$tmp\" ]; then",
+        "    rm -f -- \"$tmp\"",
+        "    if [ -e \"$target\" ] || [ -L \"$target\" ]; then exit 26; fi",
+        "    exit 22",
+        "  fi",
+        "  sync -- \"$dir\" 2>/dev/null",
+        "  exit 0",
+        "fi",
         "",
         "# Snapshot only once the stage is complete and verified, so an aborted write",
         "# never destroys the recovery point. mktemp is O_EXCL so the snapshot cannot",
@@ -177,7 +194,7 @@ QtObject {
             return
         }
         pendingText = String(text)
-        mode = checkChanges ? "checked" : "install"
+        mode = !checkChanges ? "install" : readCode === 24 ? "absent" : "checked"
         busy = true
         proc.command = command(mode, LuaConfig.utf8Length(pendingText))
         // onStarted clears this to signal EOF, which also drops the binding,
@@ -188,7 +205,10 @@ QtObject {
 
     function finish(code) {
         var ok = code === 0
-        if (ok) readText = pendingText
+        if (ok) {
+            readText = pendingText
+            readCode = 0        // the file exists now, even if it did not before
+        }
         busy = false
         pendingText = ""
         gate.written(ok, ok ? "" : describe(code))
@@ -202,7 +222,7 @@ QtObject {
         onStarted: {
             // proc.write() is Process's stdin, not gate.write() above.
             if (gate.mode === "checked") proc.write(gate.pendingText + gate.readText)
-            else if (gate.mode === "install") proc.write(gate.pendingText)
+            else proc.write(gate.pendingText)
             proc.stdinEnabled = false      // EOF: the helper's `cat` returns
         }
         onExited: function (exitCode, exitStatus) {
