@@ -51,6 +51,24 @@ assert.strictEqual(run("restore", file("cfg.lua"), 0).status, 0)
 assert.strictEqual(fs.readFileSync(file("cfg.lua"), "utf8"), "original\n")
 assert.strictEqual(mode(file("cfg.lua")), "640")
 
+// The replaced file becomes the backup, so restoring again undoes a restore.
+assert.strictEqual(fs.readFileSync(file("cfg.lua.omamotion.bak"), "utf8"), "new body\n")
+assert.strictEqual(run("restore", file("cfg.lua"), 0).status, 0)
+assert.strictEqual(fs.readFileSync(file("cfg.lua"), "utf8"), "new body\n")
+assert.strictEqual(fs.readFileSync(file("cfg.lua.omamotion.bak"), "utf8"), "original\n")
+
+// A deleted config can still be restored.
+fs.unlinkSync(file("cfg.lua"))
+assert.strictEqual(run("restore", file("cfg.lua"), 0).status, 0)
+assert.strictEqual(fs.readFileSync(file("cfg.lua"), "utf8"), "original\n")
+
+// A current file too big to snapshot whole is not replaced, and the backup
+// survives the refusal.
+fs.writeFileSync(file("cfg.lua"), "x".repeat(1048577))
+assert.strictEqual(run("restore", file("cfg.lua"), 0).status, 19)
+assert.strictEqual(fs.statSync(file("cfg.lua")).size, 1048577)
+assert.strictEqual(fs.readFileSync(file("cfg.lua.omamotion.bak"), "utf8"), "original\n")
+
 // Restoring with no backup fails instead of clobbering the file.
 assert.strictEqual(run("restore", file("absent.lua"), 0).status, 14)
 

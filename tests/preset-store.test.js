@@ -165,4 +165,90 @@ for (const enabled of [false, true]) {
   }
 }
 
+// --- settings Omarchy does not ship but Hyprland accepts --------------------
+
+// The shapes used by the Ryoku preset from issue #3.
+const ryoku = [
+  'hl.curve("ryokuWobble", { type = "bezier", points = { { 0.2, 1.56 }, { 0.4, 1 } } })',
+  'hl.animation({ leaf = "windowsIn", enabled = true, speed = 4, bezier = "ryokuWobble", style = "popin 78%" })',
+  'hl.animation({ leaf = "workspaces", enabled = true, speed = 15, bezier = "ryokuWobble", style = "slidefadevert 20%" })',
+  'hl.animation({ leaf = "monitorAdded", enabled = false })',
+  'hl.animation({ leaf = "newerHyprlandLeaf", enabled = true, speed = 3, bezier = "default", style = "swirl 5%" })',
+  'hl.animation({ leaf = "specialWorkspaceIn", enabled = true, speed = 3, bezier = "ryokuWobble", style = "slidefadevert 20%" })'
+]
+const imported = lua.readState(lua.applyToText("", ryoku.join("\n")))
+assert.strictEqual(imported.error, "")
+const rewritten = lua.generateBody(imported.state).split("\n")
+for (const line of ryoku) assert.ok(rewritten.includes(line), "must preserve " + line)
+assert.ok(store.parse(store.upsert([], "Ryoku", imported.state).text).ok)
+assert.deepStrictEqual([...motion.extraLeaves(imported.state)],
+                       ["monitorAdded", "newerHyprlandLeaf", "specialWorkspaceIn"])
+assert.deepStrictEqual([...motion.extraLeaves(state)], [])
+
+for (const [leaf, style] of [["windowsIn", "popin 90%"], ["windowsMove", "slide left"], ["windows", "gnomed"],
+                             ["layersIn", "popin 86%"], ["workspaces", "slidefade 15%"], ["borderangle", "loop"]])
+  assert.ok(motion.validStyle(leaf, style), leaf + " " + style)
+for (const [leaf, style] of [["windowsIn", "popin 78"], ["windowsIn", 'popin 78%" }'], ["windowsIn", "slide\n"],
+                             ["workspaces", "popin 80%"], ["fadeIn", "slide"], ["zoomFactor", "slide"],
+                             ["other", 'x"'], ["windowsIn", 5]])
+  assert.strictEqual(motion.validStyle(leaf, style), false, leaf + " " + style)
+for (const leaf of ["", "a b", 'a"', "__proto__", "constructor", "1a"])
+  assert.strictEqual(motion.leafMeta(leaf), null, leaf)
+
+// An extra leaf means the state is no longer exactly a built-in preset.
+const extended = motion.applyPreset(state, "Snappy")
+extended.animations.specialWorkspace = { enabled: false }
+assert.strictEqual(motion.currentVibe(extended), "")
+
+// Enabling a bare leaf supplies what Hyprland requires, without replacing values.
+motion.enableLeaf(extended.animations.specialWorkspace, true)
+assert.deepStrictEqual({ ...extended.animations.specialWorkspace }, { enabled: true, speed: 2, bezier: "default" })
+motion.enableLeaf(extended.animations.windowsIn, true)
+assert.strictEqual(extended.animations.windowsIn.bezier, "easeOutQuint")
+
+// Values we would not offer stay selectable instead of being lost.
+assert.ok(motion.styleOptions("windows", "popin 78%").includes("popin 78%"))
+assert.ok(motion.simpleStyleOptions("windows", "popin 78%").includes("popin 78%"))
+assert.strictEqual(motion.simpleStyleToken("windows", "popin 78%"), "popin 78%")
+assert.strictEqual(motion.simpleStyleToken("windows", "Plain"), "")
+
+// Curves use Hyprland's own y range, and the plot always contains the handles.
+for (const [y, ok] of [[-1, true], [2, true], [-1.01, false], [2.01, false]])
+  assert.strictEqual(store.validPoint([0.5, y]), ok, "y " + y)
+assert.deepStrictEqual({ ...motion.curveView(0, 1) }, { lo: -0.25, hi: 1.25 })
+assert.deepStrictEqual({ ...motion.curveView(-1, 1.56) }, { lo: -1, hi: 1.56 })
+
+// --- animations switched off -------------------------------------------------
+
+assert.strictEqual(motion.animationsOff('{"option": "animations:enabled", "bool": false, "set": true }'), true)
+assert.strictEqual(motion.animationsOff('{"option": "animations:enabled", "int": 0, "set": true }'), true)
+assert.strictEqual(motion.animationsOff('{"option": "animations:enabled", "bool": true, "set": true }'), false)
+for (const unknown of ["", "no such option", "null"])
+  assert.strictEqual(motion.animationsOff(unknown), false, unknown)
+
+// --- preset management ---------------------------------------------------------
+
+const two = store.upsert(store.upsert([], "A", state).presets, "B", state).presets
+const names = (r) => Array.from(r.presets, (p) => p.name)
+assert.deepStrictEqual(names(store.rename(two, "A", " C ")), ["C", "B"])
+assert.deepStrictEqual(names(store.rename(two, "A", "A")), ["A", "B"])
+assert.strictEqual(store.rename(two, "A", "B").ok, false)
+assert.strictEqual(store.rename(two, "missing", "C").ok, false)
+for (const bad of ["", "  ", "__proto__", "x".repeat(49)])
+  assert.strictEqual(store.rename(two, "A", bad).ok, false, bad)
+assert.deepStrictEqual(names(store.remove(two, "A")), ["B"])
+assert.strictEqual(store.remove(two, "missing").ok, false)
+assert.deepStrictEqual(names({ presets: two }), ["A", "B"], "inputs are not modified")
+const none = store.remove(store.remove(two, "A").presets, "B")
+assert.strictEqual(store.parse(none.text).ok, true)
+
+// --- restore preview -------------------------------------------------------------
+
+const diff = (a, b) => Array.from(lua.diffLines(a, b), (d) => d.op + d.text)
+assert.deepStrictEqual(diff("a\nb\nc", "a\nb\nc"), [])
+assert.deepStrictEqual(diff("a\nb\nc\nd", "a\nx\nc\ny\nd"), ["-b", "+x", "+y"])
+assert.deepStrictEqual(diff("a\nmine", "a"), ["-mine"])
+const lines = (tag) => Array.from({ length: 1500 }, (_, i) => tag + i).join("\n")
+assert.strictEqual(diff(lines("a"), lines("b")).length, 3000)
+
 console.log("preset-store tests passed")

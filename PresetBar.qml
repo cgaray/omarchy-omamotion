@@ -113,9 +113,12 @@ Panel {
         saveStatus = "Loading settings…"
         configWriter.read()
         presetFile.load()
+        animationStatus.check()
     }
 
     PresetFile { id: presetFile }
+
+    AnimationStatus { id: animationStatus }
 
     Component {
         id: motionIcon
@@ -212,6 +215,23 @@ Panel {
                 color: Commons.Color.muted
                 font.family: Style.font.family
                 font.pixelSize: Style.font.caption
+            }
+
+            Text {
+                width: parent.width
+                visible: animationStatus.off
+                textFormat: Text.PlainText
+                text: animationStatus.message
+                wrapMode: Text.WordWrap
+                color: Commons.Color.urgent
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+            }
+            Button {
+                visible: animationStatus.off
+                enabled: !animationStatus.enabling
+                text: "Enable animations"
+                onClicked: animationStatus.enable()
             }
 
             Row {
@@ -323,7 +343,7 @@ Panel {
                             var gap = Style.space(3)
                             var previewStyle = root.previewEntry && root.previewEntry.style
                                 ? root.previewEntry.style : ""
-                            var vertical = previewStyle.indexOf("slidevert") !== -1
+                            var vertical = previewStyle.indexOf("vert") !== -1
                             var workspaceWidth = vertical ? w : (w - gap) / 2
                             var workspaceHeight = vertical ? (h - gap) / 2 : h - Style.space(4)
                             var eased = !root.hoveredPreset

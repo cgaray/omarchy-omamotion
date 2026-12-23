@@ -21,11 +21,13 @@ Item {
 
     function open(payloadJson) {
         closingFromHost = false
+        restoreDiff = null
         lockReason = "Loading settings…"
         window.visible = true
         configWriter.read()
         configWriter.probe()
         presetFile.load()
+        animationStatus.check()
         focusScope.forceActiveFocus()
     }
 
@@ -56,6 +58,14 @@ Item {
     property bool backupAvailable: false
     property string hoveredVibe: ""
     property bool editingCurves: false
+    property string selectedPreset: ""
+    // Leaves outside Omarchy's defaults, listed in Advanced mode. Kept apart
+    // from state so that editing a value does not rebuild every row.
+    property var extraLeaves: []
+    // Lines a restore would change, or null when none is being reviewed.
+    property var restoreDiff: null
+    // Shown instead of the usual status once the next load finishes.
+    property string loadedNote: ""
 
     readonly property var previewState: hoveredVibe === ""
         ? state
@@ -90,9 +100,81 @@ Item {
             if (ok) {
                 accept(true, readText, "")
                 root.customPresetName = ""
+                root.selectedPreset = root.pendingSelection
             }
-            root.statusText = ok ? "Preset saved" : "Could not save preset — " + message
+            root.statusText = ok ? root.presetDone : "Could not update presets — " + message
         }
+        onPresetsChanged: {
+            if (!presets.some(function (p) { return p.name === root.selectedPreset }))
+                root.selectedPreset = ""
+        }
+    }
+
+    AnimationStatus { id: animationStatus }
+
+    // Reads both sides of the restore preview fresh from disk.
+    SafeFile {
+        id: backupReader
+        path: root.configPath + ".omamotion.bak"
+        onLoaded: function (ok, text, message) {
+            if (!ok || LuaConfig.exceedsLimit(text))
+                root.cancelRestore("Could not read the backup — " + (message || "it is larger than 1 MiB"))
+            else currentReader.read()
+        }
+    }
+    SafeFile {
+        id: currentReader
+        path: root.configPath
+        onLoaded: function (ok, text, message) {
+            // Code 24: there is no current file, so the backup only adds lines.
+            if ((!ok && readCode !== 24) || LuaConfig.exceedsLimit(text)) {
+                root.cancelRestore("Could not compare with the backup — " + (message || "looknfeel.lua is larger than 1 MiB"))
+                return
+            }
+            var diff = LuaConfig.diffLines(text, backupReader.readText)
+            if (ok && diff.length === 0) root.cancelRestore("The backup matches the current file")
+            else root.restoreDiff = diff
+        }
+    }
+
+    // Outcome of the preset write in flight, applied once it succeeds.
+    property string presetDone: ""
+    property string pendingSelection: ""
+
+    function writePresets(result, done, selection) {
+        if (!result.ok) {
+            statusText = result.error
+            return
+        }
+        presetDone = done
+        pendingSelection = selection
+        statusText = "Saving presets…"
+        presetFile.write(result.text)
+    }
+
+    function renamePreset() {
+        if (!presetFile.ready || presetFile.busy || selectedPreset === "") return
+        var name = customPresetName.trim()
+        if (name === "") {
+            statusText = "Type the new name in the preset name field first"
+            return
+        }
+        writePresets(PresetStore.rename(presetFile.presets, selectedPreset, name), "Preset renamed", name)
+    }
+
+    property bool confirmDelete: false
+    onSelectedPresetChanged: confirmDelete = false
+    Timer { id: deleteArm; interval: 3000; onTriggered: root.confirmDelete = false }
+
+    function deletePreset() {
+        if (!presetFile.ready || presetFile.busy || selectedPreset === "") return
+        if (!confirmDelete) {
+            confirmDelete = true
+            deleteArm.restart()
+            return
+        }
+        confirmDelete = false
+        writePresets(PresetStore.remove(presetFile.presets, selectedPreset), "Preset deleted", "")
     }
 
     function saveCustomPreset() {
@@ -102,13 +184,7 @@ Item {
             statusText = "Enter a name for this preset"
             return
         }
-        var result = PresetStore.upsert(presetFile.presets, name, root.state)
-        if (!result.ok) {
-            statusText = result.error
-            return
-        }
-        statusText = "Saving preset…"
-        presetFile.write(result.text)
+        writePresets(PresetStore.upsert(presetFile.presets, name, root.state), "Preset saved", name)
     }
 
     function markChanged(label) {
@@ -150,18 +226,49 @@ Item {
         root.fileText = configWriter.readText
         root.statusText = root.pendingRemoval
             ? "Managed block removed — stock Omarchy motion restored"
-            : "Saved — Hyprland applies live"
+            : animationStatus.off
+                ? "Saved — not visible while animations are turned off"
+                : "Saved — Hyprland applies live"
         root.backupAvailable = true      // the write just snapshotted one
     }
 
     function onConfigRestored(ok, message) {
-        root.statusText = ok
-            ? "Restored looknfeel.lua from OmaMotion's backup"
-            : "Could not restore — " + message
-        if (ok) { lockReason = "Reloading settings…"; configWriter.read() }
+        if (ok) {
+            loadedNote = "Restored looknfeel.lua — the replaced version is now the backup"
+            reloadFromDisk()
+        } else root.statusText = "Could not restore — " + message
+    }
+
+    // Recover from a refused save without closing the studio. The edits that
+    // could not be saved are dropped in favour of what is on disk.
+    function reloadFromDisk() {
+        if (configWriter.busy) return
+        saveTimer.stop()
+        lockReason = "Reloading settings…"
+        configWriter.read()
+    }
+
+    // A save during the review would replace the backup being reviewed, so
+    // hold a pending one until the restore is called off.
+    property bool heldSave: false
+
+    function reviewRestore() {
+        heldSave = saveTimer.running
+        saveTimer.stop()
+        statusText = "Comparing with the backup…"
+        backupReader.read()
+    }
+
+    function cancelRestore(reason) {
+        restoreDiff = null
+        statusText = lockReason || reason
+        if (heldSave) saveTimer.restart()
+        heldSave = false
     }
 
     function restoreBackup() {
+        restoreDiff = null
+        heldSave = false
         saveTimer.stop()
         root.statusText = "Restoring backup..."
         configWriter.restore()
@@ -172,9 +279,16 @@ Item {
         root.lockReason = result.error
         root.fileText = configLocked ? "" : text
         root.state = result.state || MotionState.defaultState()
-        root.statusText = lockReason || (result.found ? "Saved" : "Using desktop defaults")
+        root.statusText = lockReason || loadedNote || (result.found ? "Saved" : "Using desktop defaults")
+        root.loadedNote = ""
+        refreshExtraLeaves()
         if (!root.state.curves[activeCurve]) activeCurve = "easeOutQuint"
         refreshEditor()
+    }
+
+    function refreshExtraLeaves() {
+        extraLeaves = MotionState.extraLeaves(state)
+        if (!state.animations[selectedLeaf]) selectedLeaf = "windowsIn"
     }
 
     // ---- curve editor sync --------------------------------------------------
@@ -202,14 +316,20 @@ Item {
 
     function addCustomCurve() {
         var base = root.state.curves[root.activeCurve] || { p1: [0.23, 1], p2: [0.32, 1] }
-        var wanted = newCurveName.text.trim().replace(/[^A-Za-z0-9_-]/g, "")
+        var wanted = newCurveName.text.trim() || "custom"
         if (Object.keys(state.curves).length >= 64) { statusText = "Curve limit reached"; return }
-        if (!PresetStore.validToken(wanted) || wanted === "default") wanted = "custom"
+        if (!PresetStore.validToken(wanted) || wanted === "default") {
+            statusText = wanted === "default"
+                ? "\"default\" is Hyprland's own curve — choose another name"
+                : "Curve names can only use letters, numbers, - and _"
+            return
+        }
         var name = wanted, n = 2
         while (root.state.curves[name]) { name = wanted + n; n++ }
         root.state.curves[name] = { p1: base.p1.slice(), p2: base.p2.slice() }
         root.selectCurve(name)
-        markChanged("Curve added")
+        newCurveName.text = ""
+        markChanged("Curve " + name + " added")
     }
 
     function removeCustomCurve() {
@@ -234,7 +354,7 @@ Item {
     }
 
     // ---- leaf mutations -------------------------------------------------------
-    function setEnabled(leaf, v) { state.animations[leaf].enabled = v; markChanged(leaf) }
+    function setEnabled(leaf, v) { MotionState.enableLeaf(state.animations[leaf], v); markChanged(leaf) }
     function setSpeed(leaf, v)   { state.animations[leaf].speed = MotionState.clampSpeed(round2(v)); markChanged(leaf) }
     function setBezier(leaf, nm) { state.animations[leaf].bezier = nm; markChanged(leaf) }
     function setStyle(leaf, s)   { state.animations[leaf].style = s; markChanged(leaf) }
@@ -255,6 +375,9 @@ Item {
         return MotionState.LEAVES
             .filter(function (m) { return m.group === group })
             .map(function (m) { return m.leaf })
+            .concat(extraLeaves.filter(function (leaf) {
+                return MotionState.leafMeta(leaf).group === group
+            }))
     }
 
     // ---- presets / reset --------------------------------------------------------
@@ -262,6 +385,7 @@ Item {
         if (configLocked || configWriter.busy) return
         saveTimer.stop()
         root.state = MotionState.applyPreset(root.state, name)
+        refreshExtraLeaves()
         refreshEditor()
         saveNow()
     }
@@ -285,6 +409,7 @@ Item {
         var nextText = LuaConfig.applyToText(fileText, null)
         root.pendingRemoval = true
         state = MotionState.defaultState()
+        refreshExtraLeaves()
         selectCurve("easeOutQuint")
         selectedLeaf = "windowsIn"
         statusText = "Removing managed block..."
@@ -304,6 +429,7 @@ Item {
         readonly property bool hasStyles: simple
             ? MotionState.simpleStylesFor(meta.family || "") !== null
             : MotionState.stylesFor(meta.family || "").length > 1
+                || root.entryVal(leafName, "style", "") !== ""
         readonly property bool previewing: root.selectedLeaf === leafName
 
         width: leafList.width
@@ -409,8 +535,10 @@ Item {
                                                        String(root.entryVal(leafRow.leafName, "style", "")))
                         : String(root.entryVal(leafRow.leafName, "style", ""))
                     options: leafRow.simple
-                        ? MotionState.simpleStyleLabels(leafRow.meta.family || "")
-                        : MotionState.stylesFor(leafRow.meta.family || "")
+                        ? MotionState.simpleStyleOptions(leafRow.meta.family || "",
+                                                         String(root.entryVal(leafRow.leafName, "style", "")))
+                        : MotionState.styleOptions(leafRow.meta.family || "",
+                                                   String(root.entryVal(leafRow.leafName, "style", "")))
                     onChanged: function(v) {
                         if (leafRow.simple)
                             root.setStyle(leafRow.leafName,
@@ -445,7 +573,8 @@ Item {
             Keys.priority: Keys.AfterItem
             Keys.onPressed: function(event) {
                 if (event.key === Qt.Key_Escape) {
-                    root.requestClose()
+                    if (root.restoreDiff) root.cancelRestore("Restore cancelled")
+                    else root.requestClose()
                     event.accepted = true
                 }
             }
@@ -489,7 +618,29 @@ Item {
                         text: "Restore backup"
                         visible: root.backupAvailable
                         enabled: !configWriter.busy
-                        onClicked: root.restoreBackup()
+                        onClicked: root.reviewRestore()
+                    }
+                }
+
+                RowLayout {
+                    visible: animationStatus.off
+                    Layout.fillWidth: true
+                    spacing: Style.space(3)
+
+                    Text {
+                        Layout.fillWidth: true
+                        text: animationStatus.message
+                        textFormat: Text.PlainText
+                        wrapMode: Text.WordWrap
+                        color: Commons.Color.urgent
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.bodySmall
+                    }
+                    Button {
+                        text: "Enable animations"
+                        tooltipText: "Runs omarchy toggle animations on, which also allows blur and shadows"
+                        enabled: !animationStatus.enabling
+                        onClicked: animationStatus.enable()
                     }
                 }
 
@@ -586,11 +737,37 @@ Item {
                         enabled: !presetFile.busy && presetFile.ready && !root.configLocked
                         onClicked: root.saveCustomPreset()
                     }
+                    Item { Layout.fillWidth: true }
+                    Dropdown {
+                        id: presetPicker
+                        visible: presetFile.presets.length > 0
+                        Layout.preferredWidth: 200
+                        options: [{ value: "", label: "Manage saved presets" }].concat(
+                            presetFile.presets.map(function (p) { return p.name }))
+                        value: root.selectedPreset
+                        // Picking an option assigns value, which drops the binding.
+                        onChanged: function(name) {
+                            root.selectedPreset = name
+                            presetPicker.value = Qt.binding(function () { return root.selectedPreset })
+                        }
+                    }
+                    Button {
+                        visible: root.selectedPreset !== ""
+                        text: "Rename"
+                        tooltipText: "Rename to the name typed on the left"
+                        enabled: !presetFile.busy && presetFile.ready
+                        onClicked: root.renamePreset()
+                    }
+                    Button {
+                        visible: root.selectedPreset !== ""
+                        text: root.confirmDelete ? "Confirm delete" : "Delete"
+                        enabled: !presetFile.busy && presetFile.ready
+                        onClicked: root.deletePreset()
+                    }
                     Text {
+                        visible: presetFile.presets.length === 0
                         textFormat: Text.PlainText
-                        text: presetFile.presets.length > 0
-                            ? presetFile.presets.length + " saved"
-                            : "Saved presets appear in the bar"
+                        text: "Saved presets appear in the bar"
                         color: Commons.Color.muted
                         font.family: Style.font.family
                         font.pixelSize: Style.font.caption
@@ -631,6 +808,7 @@ Item {
 
                                 delegate: Column {
                                     required property string modelData
+                                    visible: modelData !== "Other" || leafRepeater.count > 0
                                     width: leafColumn.width
                                     spacing: Style.space(1)
 
@@ -642,6 +820,7 @@ Item {
                                     }
 
                                     Repeater {
+                                        id: leafRepeater
                                         model: root.advancedMode
                                             ? root.leavesInGroup(modelData)
                                             : MotionState.simpleGroupLeaves(modelData)
@@ -750,6 +929,76 @@ Item {
                         font.family: Style.font.family
                         font.pixelSize: Style.font.caption
                         elide: Text.ElideRight
+                    }
+                    Button {
+                        text: "Reload"
+                        visible: root.configLocked && !configWriter.reading
+                        enabled: !configWriter.busy
+                        onClicked: root.reloadFromDisk()
+                    }
+                }
+            }
+
+            // Restore review --------------------------------------------------
+            Rectangle {
+                anchors.fill: parent
+                visible: root.restoreDiff !== null
+                color: Commons.Color.background
+
+                // Keep clicks and scrolling away from the studio underneath.
+                MouseArea {
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    onWheel: function(wheel) { wheel.accepted = true }
+                }
+
+                ColumnLayout {
+                    anchors.fill: parent
+                    anchors.margins: Style.space(4)
+                    spacing: Style.space(3)
+
+                    Text {
+                        text: "Restore backup?"
+                        color: Commons.Color.foreground
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.heading
+                        font.weight: Font.DemiBold
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: "This replaces all of looknfeel.lua, including edits made outside OmaMotion. "
+                            + "Lines marked - will be removed and lines marked + will come back. "
+                            + "The current file becomes the new backup, so you can undo this."
+                        wrapMode: Text.WordWrap
+                        color: Commons.Color.muted
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.bodySmall
+                    }
+                    ListView {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        clip: true
+                        boundsBehavior: Flickable.StopAtBounds
+                        ScrollBar.vertical: ScrollBar {}
+                        model: root.restoreDiff || []
+
+                        delegate: Text {
+                            required property var modelData
+                            width: ListView.view.width
+                            text: modelData.op + " " + modelData.text
+                            textFormat: Text.PlainText
+                            wrapMode: Text.WrapAnywhere
+                            color: modelData.op === "-" ? Commons.Color.urgent : Commons.Color.accent
+                            font.family: Style.font.family
+                            font.pixelSize: Style.font.bodySmall
+                        }
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: Style.space(3)
+                        Item { Layout.fillWidth: true }
+                        Button { text: "Cancel"; onClicked: root.cancelRestore("Restore cancelled") }
+                        Button { text: "Restore"; onClicked: root.restoreBackup() }
                     }
                 }
             }

@@ -38,7 +38,7 @@ Item {
     readonly property string slideDir: {
         var s = spec && spec.entry && spec.entry.style ? spec.entry.style : ""
         if (mode === "move") return "right"
-        if (s.indexOf("slidevert") !== -1) return "bottom"
+        if (s.indexOf("vert") !== -1) return "bottom"
         if (s.indexOf("slide top") !== -1) return "top"
         if (s.indexOf("slide bottom") !== -1) return "bottom"
         if (s.indexOf("slide left") !== -1) return "left"

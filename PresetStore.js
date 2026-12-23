@@ -23,7 +23,8 @@ function isFiniteNumber(value) {
 function validPoint(point) {
     return Array.isArray(point) && point.length === 2
         && isFiniteNumber(point[0]) && isFiniteNumber(point[1])
-        && point[0] >= 0 && point[0] <= 1 && point[1] >= -0.5 && point[1] <= 1.5
+        && point[0] >= 0 && point[0] <= 1 && point[1] >= MotionState.CURVE_Y_MIN
+        && point[1] <= MotionState.CURVE_Y_MAX
 }
 
 // Keys that reach a plain object as an index. "__proto__" matches the token
@@ -65,19 +66,16 @@ function validState(state) {
     var leaves = Object.keys(state.animations)
     if (leaves.length === 0 || leaves.length > 64) return false
     for (var j = 0; j < leaves.length; j++) {
-        var meta = MotionState.leafMeta(leaves[j])
-        if (!meta) return false
+        if (!MotionState.leafMeta(leaves[j])) return false
         var entry = state.animations[leaves[j]]
         if (!entry || typeof entry.enabled !== "boolean") return false
         if (entry.speed !== undefined
-            && (!isFiniteNumber(entry.speed) || entry.speed < MotionState.SPEED_MIN || entry.speed > MotionState.SPEED_MAX)) return false
+            && (!isFiniteNumber(entry.speed) || entry.speed < MotionState.SPEED_LIMIT_MIN
+                || entry.speed > MotionState.SPEED_LIMIT_MAX)) return false
         if (entry.bezier !== undefined
             && (typeof entry.bezier !== "string"
                 || (entry.bezier !== "default" && !has(state.curves, entry.bezier)))) return false
-        if (entry.style !== undefined) {
-            var styles = MotionState.stylesFor(meta.family)
-            if (typeof entry.style !== "string" || styles.indexOf(entry.style) === -1) return false
-        }
+        if (entry.style !== undefined && !MotionState.validStyle(leaves[j], entry.style)) return false
     }
     return true
 }
@@ -111,27 +109,57 @@ function parse(text) {
     return { ok: true, presets: parsed }
 }
 
+// "" when the name cannot be used.
+function cleanPresetName(name) {
+    var clean = String(name || "").trim()
+    return clean.length > MAX_NAME_CHARS || isReservedKey(clean) ? "" : clean
+}
+
+function serialized(presets) {
+    var text = JSON.stringify(presets)
+    if (text.length > MAX_FILE_CHARS) return { ok: false, error: "Preset file would exceed 64 KiB" }
+    return { ok: true, presets: presets, text: text }
+}
+
+function indexOfName(presets, name) {
+    for (var i = 0; i < presets.length; i++)
+        if (presets[i].name === name) return i
+    return -1
+}
+
+function remove(presets, name) {
+    var next = JSON.parse(JSON.stringify(presets || []))
+    var index = indexOfName(next, name)
+    if (index < 0) return { ok: false, error: "That preset no longer exists" }
+    next.splice(index, 1)
+    return serialized(next)
+}
+
+function rename(presets, from, to) {
+    var cleanName = cleanPresetName(to)
+    if (cleanName === "") return { ok: false, error: "Preset names must be 1-48 characters" }
+    var next = JSON.parse(JSON.stringify(presets || []))
+    var index = indexOfName(next, from)
+    if (index < 0) return { ok: false, error: "That preset no longer exists" }
+    var taken = indexOfName(next, cleanName)
+    if (taken >= 0 && taken !== index)
+        return { ok: false, error: "Another preset already has that name" }
+    next[index].name = cleanName
+    return serialized(next)
+}
+
 function upsert(presets, name, state) {
-    var cleanName = String(name || "").trim()
-    if (cleanName === "" || cleanName.length > MAX_NAME_CHARS || isReservedKey(cleanName))
-        return { ok: false, error: "Preset names must be 1-48 characters" }
+    var cleanName = cleanPresetName(name)
+    if (cleanName === "") return { ok: false, error: "Preset names must be 1-48 characters" }
     if (!validState(state)) return { ok: false, error: "Current motion state is invalid" }
 
     var next = JSON.parse(JSON.stringify(presets || []))
     var snapshot = JSON.parse(JSON.stringify(state))
-    var replaced = false
-    for (var i = 0; i < next.length; i++) {
-        if (next[i].name === cleanName) {
-            next[i] = { name: cleanName, state: snapshot }
-            replaced = true
-            break
-        }
-    }
-    if (!replaced) {
+    var index = indexOfName(next, cleanName)
+    if (index >= 0) next[index] = { name: cleanName, state: snapshot }
+    else {
         if (next.length >= MAX_PRESETS) return { ok: false, error: "At most 32 custom presets are supported" }
         next.push({ name: cleanName, state: snapshot })
     }
-    var text = JSON.stringify(next)
-    if (text.length > MAX_FILE_CHARS) return { ok: false, error: "Preset file would exceed 64 KiB" }
-    return { ok: true, presets: next, text: text }
+    return serialized(next)
 }

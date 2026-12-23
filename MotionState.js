@@ -41,28 +41,125 @@ var LEAVES = [
     { leaf: "workspaces",    family: "workspaces",  group: "Workspaces",  enabled: false, speed: 2, bezier: "easeOutQuint" }
 ]
 
-var GROUP_ORDER = ["Global", "Windows", "Layers", "Fades", "Workspaces", "Chrome"]
+var GROUP_ORDER = ["Global", "Windows", "Layers", "Fades", "Workspaces", "Chrome", "Other"]
+
+// Leaves Hyprland supports but Omarchy does not set. They inherit from their
+// parent, so they are never part of the default state: OmaMotion shows and
+// preserves them only when the managed block or a preset already has them.
+var EXTRA_LEAVES = {
+    "windowsMove":         { family: "windows",    group: "Windows" },
+    "fadeLayers":          { family: "fade",       group: "Layers" },
+    "fadeShadow":          { family: "fade",       group: "Fades" },
+    "fadeGlow":            { family: "fade",       group: "Fades" },
+    "fadeDim":             { family: "fade",       group: "Fades" },
+    "fadePopups":          { family: "fade",       group: "Fades" },
+    "fadePopupsIn":        { family: "fade",       group: "Fades" },
+    "fadePopupsOut":       { family: "fade",       group: "Fades" },
+    "fadeDpms":            { family: "fade",       group: "Fades" },
+    "workspacesIn":        { family: "workspaces", group: "Workspaces" },
+    "workspacesOut":       { family: "workspaces", group: "Workspaces" },
+    "specialWorkspace":    { family: "workspaces", group: "Workspaces" },
+    "specialWorkspaceIn":  { family: "workspaces", group: "Workspaces" },
+    "specialWorkspaceOut": { family: "workspaces", group: "Workspaces" },
+    "borderangle":         { family: "angle",      group: "Chrome" },
+    "shadowangle":         { family: "angle",      group: "Chrome" },
+    "glowangle":           { family: "angle",      group: "Chrome" },
+    "zoomFactor":          { family: "fade",       group: "Other" },
+    "monitorAdded":        { family: "fade",       group: "Other" }
+}
 
 // Curated style matrices per family. "" means: write no style key.
+// These are the choices the editor offers, not the limit of what it accepts;
+// see validStyle().
 var STYLES = {
     "windows":    ["", "fade", "slide", "slide left", "slide right", "slide top", "slide bottom",
                    "slide next", "slide prev", "slide center", "slidevert",
                    "popin 60%", "popin 70%", "popin 80%", "popin 87%", "popin 92%", "popin 94%", "popin 95%",
                    "slide fade", "popin 80% fade", "popin 87% fade"],
     "layers":     ["", "fade", "slide", "slide fade", "popin 80%", "popin 80% fade"],
-    "workspaces": ["", "fade", "slide", "slidevert", "swipe"],
+    "workspaces": ["", "fade", "slide", "slidevert", "slidefade 20%", "slidefadevert 20%", "swipe"],
+    "angle":      ["", "once", "loop"],
     "fade":       [""],
     "fadeSwitch": [""],
     "global":     [""]
 }
 
+// Parameterised styles, following Hyprland's own check: any slide variant
+// with an optional direction and percentage, or popin with a percentage.
+var SLIDE_STYLE = /^slide(?:fade)?(?:vert)?(?: [a-z]+)?(?: \d{1,3}%)?$/
+var POPIN_STYLE = /^popin(?: \d{1,3}%)?(?: fade)?$/
+
+// The sliders cover SPEED_MIN..SPEED_MAX. Hyprland accepts up to 100, so
+// slower values from an existing config are kept until the slider is moved.
 var SPEED_MIN = 0.2
 var SPEED_MAX = 12
+var SPEED_LIMIT_MIN = 0.01
+var SPEED_LIMIT_MAX = 100
 
+// Control point range Hyprland accepts for y.
+var CURVE_Y_MIN = -1
+var CURVE_Y_MAX = 2
+
+// Returns null only for names that cannot be a leaf. An unrecognised name may
+// belong to a newer Hyprland, so it is preserved instead of being an error.
 function leafMeta(leaf) {
     for (var i = 0; i < LEAVES.length; i++)
         if (LEAVES[i].leaf === leaf) return LEAVES[i]
-    return null
+    if (typeof leaf !== "string" || !/^[A-Za-z][A-Za-z0-9_]*$/.test(leaf)
+        || leaf === "constructor" || leaf === "prototype") return null
+    var extra = Object.prototype.hasOwnProperty.call(EXTRA_LEAVES, leaf)
+        ? EXTRA_LEAVES[leaf] : { family: "other", group: "Other" }
+    return { leaf: leaf, family: extra.family, group: extra.group, bezier: "default" }
+}
+
+// Names in state that Omarchy's defaults do not cover, in a stable order.
+function extraLeaves(state) {
+    return Object.keys(state.animations).filter(function (leaf) {
+        return !LEAVES.some(function (m) { return m.leaf === leaf })
+    }).sort()
+}
+
+function validStyle(leaf, style) {
+    var meta = leafMeta(leaf)
+    if (!meta || typeof style !== "string") return false
+    if (stylesFor(meta.family).indexOf(style) !== -1) return true
+    if (meta.family === "windows" || meta.family === "layers")
+        return SLIDE_STYLE.test(style) || POPIN_STYLE.test(style)
+            || style === "gnome" || style === "gnomed"
+    if (meta.family === "workspaces") return SLIDE_STYLE.test(style)
+    // Nothing is known about this leaf's styles, only what is safe to write.
+    if (meta.family === "other") return /^[A-Za-z0-9 _%.-]{1,64}$/.test(style)
+    return false
+}
+
+// Dropdown choices for a leaf, including a value we would not offer ourselves.
+function styleOptions(family, current) {
+    var styles = stylesFor(family)
+    return styles.indexOf(current) === -1 ? styles.concat([current]) : styles
+}
+
+// Hyprland requires a speed and curve on every enabled leaf, but a disabled
+// one is commonly written with neither.
+function enableLeaf(entry, enabled) {
+    entry.enabled = enabled
+    if (!enabled) return
+    if (entry.speed === undefined) entry.speed = 2
+    if (entry.bezier === undefined) entry.bezier = "default"
+}
+
+// Plot range for the curve editor: the usual view, grown to keep both
+// handles visible.
+function curveView(y1, y2) {
+    return { lo: Math.min(-0.25, y1, y2), hi: Math.max(1.25, y1, y2) }
+}
+
+// Reads `hyprctl -j getoption animations:enabled`. Older Hyprland reports the
+// value as an int. Anything unreadable counts as "not known to be off".
+function animationsOff(text) {
+    try {
+        var option = JSON.parse(text)
+        return option.bool === false || option.int === 0
+    } catch (e) { return false }
 }
 
 function stylesFor(family) {
@@ -215,11 +312,17 @@ function simpleStyleLabels(family) {
     return pairs ? pairs.map(function (p) { return p[1] }) : []
 }
 
+function simpleStyleOptions(family, current) {
+    var labels = simpleStyleLabels(family)
+    var label = simpleStyleLabel(family, current)
+    return labels.indexOf(label) === -1 ? labels.concat([label]) : labels
+}
+
 function simpleStyleToken(family, label) {
     var pairs = simpleStylesFor(family)
     if (pairs) for (var i = 0; i < pairs.length; i++)
         if (pairs[i][1] === label) return pairs[i][0]
-    return ""
+    return label
 }
 
 function simpleStyleLabel(family, token) {
@@ -246,7 +349,9 @@ function sameAnimations(a, b) {
         if (!x || !y || x.enabled !== y.enabled || x.speed !== y.speed
             || x.bezier !== y.bezier || (x.style || "") !== (y.style || "")) return false
     }
-    return true
+    // The built-in presets set no extra leaves.
+    return extraLeaves({ animations: a }).length === 0
+        && extraLeaves({ animations: b }).length === 0
 }
 
 function currentVibe(state) {
