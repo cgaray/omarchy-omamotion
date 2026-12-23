@@ -21,8 +21,17 @@ Item {
     // Our service, which outlives the studio.
     property var service: null
 
+    // Between open() and close(). Opening again must not reload over an edit.
+    property bool started: false
+
     function open(payloadJson) {
         closingFromHost = false
+        if (started) {
+            window.visible = true
+            focusScope.forceActiveFocus()
+            return
+        }
+        started = true
         restoreDiff = null
         lockReason = "Loading settings…"
         window.visible = true
@@ -43,6 +52,7 @@ Item {
         }
         saveTimer.stop()
         heldSave = false
+        started = false
         closingFromHost = true
         window.visible = false
         closingFromHost = false
@@ -165,7 +175,12 @@ Item {
                     })
                 }
             }
-            root.statusText = ok ? root.presetDone : "Could not update presets — " + message
+            // Changed elsewhere: show what is there now, for another try.
+            var changed = !ok && writeCode === 26
+            if (changed) load()
+            root.statusText = ok ? root.presetDone
+                : changed ? "Presets changed on disk, so nothing was saved. They are now up to date; try again."
+                : "Could not update presets — " + message
         }
     }
 
@@ -223,6 +238,10 @@ Item {
         writePresets(PresetStore.remove(presetFile.presets, name), "Preset deleted")
     }
 
+    // Name that saving again will replace.
+    property string confirmReplace: ""
+    Timer { id: replaceArm; interval: 5000; onTriggered: root.confirmReplace = "" }
+
     function saveCustomPreset() {
         if (!presetFile.ready || presetFile.busy || configLocked) return
         var name = customPresetName.trim()
@@ -230,6 +249,14 @@ Item {
             statusText = "Enter a name for this preset"
             return
         }
+        var exists = presetFile.presets.some(function (p) { return p.name === name })
+        if (exists && confirmReplace !== name) {
+            confirmReplace = name
+            replaceArm.restart()
+            statusText = "\"" + name + "\" already exists. Save it again to replace it."
+            return
+        }
+        confirmReplace = ""
         writePresets(PresetStore.upsert(presetFile.presets, name, root.state), "Preset saved")
     }
 
@@ -250,6 +277,7 @@ Item {
     // the bytes are down, so a refused or failed write leaves fileText
     // matching what is actually on disk.
     function saveNow() {
+        if (reviewing) { heldSave = true; return }
         if (configWriter.busy) { saveTimer.restart(); return }
         if (root.configLocked) {
             root.statusText = root.lockReason
@@ -285,16 +313,22 @@ Item {
     }
 
     function onConfigRestored(ok, message) {
+        lockReason = lockBeforeRestore
         if (ok) {
+            heldSave = false
             loadedNote = "Restored looknfeel.lua — the replaced version is now the backup"
             reloadFromDisk()
-        } else root.statusText = "Could not restore — " + message
+        } else {
+            // A held edit is saved now, or reported if that fails too.
+            cancelRestore("")
+            statusText = "Could not restore — " + message
+        }
     }
 
     // Recover from a refused save without closing the studio. The edits that
     // could not be saved are dropped in favour of what is on disk.
     function reloadFromDisk() {
-        if (configWriter.busy) return
+        if (configWriter.busy || currentReader.busy) return
         saveTimer.stop()
         lockReason = "Reloading settings…"
         readConfig()
@@ -302,9 +336,13 @@ Item {
 
     // A save during the review would replace the backup being reviewed, so
     // hold a pending one until the restore is called off.
+    property bool reviewing: false
     property bool heldSave: false
+    property string lockBeforeRestore: ""
 
     function reviewRestore() {
+        if (reviewing || currentReader.busy) return
+        reviewing = true
         heldSave = saveTimer.running
         saveTimer.stop()
         statusText = "Comparing with the backup…"
@@ -312,6 +350,7 @@ Item {
     }
 
     function cancelRestore(reason) {
+        reviewing = false
         restoreDiff = null
         statusText = lockReason || reason
         if (heldSave) saveTimer.restart()
@@ -319,10 +358,14 @@ Item {
     }
 
     function restoreBackup() {
+        reviewing = false
         restoreDiff = null
-        heldSave = false
+        heldSave = heldSave || saveTimer.running
         saveTimer.stop()
-        root.statusText = "Restoring backup..."
+        // An edit saved now would race the restore for the same file.
+        lockBeforeRestore = lockReason
+        lockReason = "Restoring backup…"
+        root.statusText = lockReason
         currentReader.write(backupReader.readText)
     }
 
@@ -784,7 +827,8 @@ Item {
                         onAccepted: root.saveCustomPreset()
                     }
                     Button {
-                        text: "Save preset"
+                        text: root.confirmReplace !== "" && root.confirmReplace === root.customPresetName.trim()
+                            ? "Replace preset" : "Save preset"
                         bordered: true
                         enabled: !presetFile.busy && presetFile.ready && !root.configLocked
                         onClicked: root.saveCustomPreset()
@@ -1104,7 +1148,7 @@ Item {
                         text: "Reload"
                         bordered: true
                         visible: root.configLocked && !configWriter.reading
-                        enabled: !configWriter.busy
+                        enabled: !configWriter.busy && !currentReader.busy
                         onClicked: root.reloadFromDisk()
                     }
                     // Recovery hatch: every write leaves the previous file in
@@ -1112,7 +1156,7 @@ Item {
                     Button {
                         text: "Restore backup"
                         visible: root.backupAvailable
-                        enabled: !configWriter.busy
+                        enabled: !configWriter.busy && !currentReader.busy
                         onClicked: root.reviewRestore()
                     }
                     Button {

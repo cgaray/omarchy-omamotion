@@ -180,6 +180,68 @@ fs.symlinkSync(file("nowhere"), late)
 assert.strictEqual(run("absent", late, 7, "backup\n").status, 11)
 assert.ok(fs.lstatSync(late).isSymbolicLink())
 
+// A large config is delivered through the pipe in pieces.
+const large = file("large.lua")
+fs.writeFileSync(large, "a".repeat(400000))
+assert.strictEqual(run("checked", large, 400000, "b".repeat(400000) + "a".repeat(400000)).status, 0)
+assert.strictEqual(fs.readFileSync(large, "utf8"), "b".repeat(400000))
+
+// The comparison is not skipped for files that keep no backup.
+fs.writeFileSync(file("nobak"), "theirs\n")
+assert.strictEqual(run("checked", file("nobak"), 4, "new\n" + "old\n", 0).status, 26)
+assert.strictEqual(fs.readFileSync(file("nobak"), "utf8"), "theirs\n")
+assert.strictEqual(run("checked", file("nobak"), 4, "new\n" + "theirs\n", 0).status, 0)
+assert.strictEqual(fs.existsSync(file("nobak.omamotion.bak")), false)
+
+// Shell code to run ahead of the helper, standing in for bad timing.
+const patched = (shim, target, want, input) => spawnSync("sh",
+  ["-c", helper.replace("mode=$1", shim + "\nmode=$1"), "omamotion-file", "checked", target, String(want), "1"],
+  { input, timeout: 15000 })
+
+// A save landing after the comparison is put back, where mv can swap files.
+const canSwap = (() => {
+  fs.writeFileSync(file("x"), "x"); fs.writeFileSync(file("y"), "y")
+  return spawnSync("mv", ["--exchange", "-T", file("x"), file("y")],
+                   { env: { PATH: "/usr/bin:/bin" } }).status === 0
+})()
+const lateEdit = "mv() { [ -e \"$target.once\" ] || { : > \"$target.once\"; printf 'outside\\n' > \"$target\"; }; command mv \"$@\"; }"
+const swapped = file("swap.lua")
+fs.writeFileSync(swapped, "old\n")
+fs.writeFileSync(swapped + ".omamotion.bak", "prior\n")
+const outcome = patched(lateEdit, swapped, 4, "new\nold\n").status
+if (canSwap) {
+  assert.strictEqual(outcome, 26)
+  assert.strictEqual(fs.readFileSync(swapped, "utf8"), "outside\n")
+  assert.strictEqual(fs.readFileSync(swapped + ".omamotion.bak", "utf8"), "prior\n")
+} else console.log("skipped: this mv cannot swap files (needs coreutils 9.5)")
+
+// Without that support the write still goes ahead.
+const noSwap = "mv() { case $1 in --exchange) return 1;; esac; command mv \"$@\"; }"
+fs.writeFileSync(swapped, "old\n")
+assert.strictEqual(patched(noSwap, swapped, 4, "new\nold\n").status, 0)
+assert.strictEqual(fs.readFileSync(swapped, "utf8"), "new\n")
+assert.strictEqual(fs.readFileSync(swapped + ".omamotion.bak", "utf8"), "old\n")
+
+// Closing the studio kills the helper with SIGKILL. The write still completes.
+const orphan = file("orphan.lua")
+fs.writeFileSync(orphan, "current\n")
+fs.writeFileSync(orphan + ".omamotion.bak", "backup\n")
+spawnSync("sh", ["-c", `sh -c "$1" omamotion-file checked "$2" 7 1 & sleep 0.2; kill -9 $!`, "x",
+  helper.replace("mode=$1", "sync() { sleep 0.5; command sync \"$@\"; }\nmode=$1"), orphan],
+  { input: "", stdio: ["pipe", "ignore", "ignore"] })
+// A background job reads /dev/null, so the input above was cut short.
+execFileSync("sleep", ["1.2"])
+assert.strictEqual(fs.readFileSync(orphan, "utf8"), "current\n")
+assert.strictEqual(fs.readFileSync(orphan + ".omamotion.bak", "utf8"), "backup\n")
+fs.writeFileSync(file("input"), "backup\n" + "current\n")
+spawnSync("sh", ["-c", `sh -c "$1" omamotion-file checked "$2" 7 1 < "$3" & sleep 0.2; kill -9 $!`, "x",
+  helper.replace("mode=$1", "sync() { sleep 0.5; command sync \"$@\"; }\nmode=$1"), orphan, file("input")],
+  { stdio: "ignore" })
+assert.strictEqual(fs.readFileSync(orphan, "utf8"), "current\n", "still in progress when killed")
+execFileSync("sleep", ["1.2"])
+assert.strictEqual(fs.readFileSync(orphan, "utf8"), "backup\n")
+assert.strictEqual(fs.readFileSync(orphan + ".omamotion.bak", "utf8"), "current\n")
+
 // No staging files are left behind by any of the above.
 assert.deepStrictEqual(fs.readdirSync(work).filter((n) => n.startsWith(".omamotion.")), [])
 

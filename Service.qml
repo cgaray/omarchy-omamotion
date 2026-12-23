@@ -42,6 +42,7 @@ QtObject {
     id: desktopFile
     path: root.dest
     keepBackup: false
+    checkChanges: true
     onLoaded: function (ok, text, message) {
       // Only a missing file may be created. One we could not read might be
       // someone else's.
@@ -115,10 +116,13 @@ QtObject {
   }
 
   // Reached on disable and on remove alike. rm -f unlinks the path itself,
-  // so a symlink planted at dest is removed rather than followed.
+  // so a symlink planted at dest is never followed. The entry may have been
+  // replaced by the user's own since we read it, so look for the marker now.
   Component.onDestruction: {
     if (!installed) return
     if (existingText.indexOf(marker) !== -1)
-      Quickshell.execDetached(["rm", "-f", "--", dest])
+      Quickshell.execDetached(["sh", "-c",
+        "[ -f \"$1\" ] && [ ! -L \"$1\" ] && grep -qF -- \"$2\" \"$1\" && rm -f -- \"$1\"",
+        "omamotion-entry", dest, marker])
   }
 }
