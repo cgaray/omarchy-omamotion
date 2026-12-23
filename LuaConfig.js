@@ -172,7 +172,7 @@ function luaTable(entries) {
 }
 
 // Deterministic generator: stock curve order first, then custom curves
-// alphabetically, then leaves in MotionState.LEAVES order.
+// alphabetically, then leaves in MotionState.LEAVES order, then extras.
 function generateBody(state) {
     var lines = []
     var names = Object.keys(state.curves)
@@ -190,10 +190,12 @@ function generateBody(state) {
         lines.push('hl.curve("' + nm + '", { type = "bezier", points = '
                    + fmtPoints(cv.p1, cv.p2) + ' })')
     }
-    for (var l = 0; l < MotionState.LEAVES.length; l++) {
-        var leaf = MotionState.LEAVES[l].leaf
+    var leaves = MotionState.LEAVES.map(function (m) { return m.leaf })
+        .concat(MotionState.extraLeaves(state))
+    for (var l = 0; l < leaves.length; l++) {
+        var leaf = leaves[l]
         var a = state.animations[leaf]
-        if (!a) continue
+        if (!a || !MotionState.leafMeta(leaf)) continue
         var entries = [["leaf", '"' + leaf + '"'], ["enabled", a.enabled ? "true" : "false"]]
         if (a.speed !== undefined) entries.push(["speed", fmtNum(a.speed)])
         // Names and styles can originate in the file we are about to rewrite.
@@ -217,4 +219,40 @@ function applyToText(fileText, body) {
     var fenced = BEGIN + "\n" + body + "\n" + END
     if (!block) return fileText ? fileText + "\n" + fenced : fenced
     return fileText.slice(0, block.begin) + fenced + fileText.slice(block.end)
+}
+
+// ------------------------------------------------------------ comparing
+
+// Line diff from one text to another: [{ op: "-" | "+", text }], changed
+// lines only. Shown before a restore, which replaces the whole file.
+function diffLines(from, to) {
+    var a = String(from).split("\n"), b = String(to).split("\n")
+    var start = 0, endA = a.length, endB = b.length
+    while (start < endA && start < endB && a[start] === b[start]) start++
+    while (endA > start && endB > start && a[endA - 1] === b[endB - 1]) { endA--; endB-- }
+    a = a.slice(start, endA)
+    b = b.slice(start, endB)
+
+    var out = []
+    var i = 0, j = 0
+    // The longest-common-subsequence table is quadratic. Past this size, list
+    // the whole changed region rather than stall the shell.
+    if (a.length * b.length <= 1000000) {
+        var width = b.length + 1
+        var table = new Array((a.length + 1) * width).fill(0)
+        for (i = a.length - 1; i >= 0; i--)
+            for (j = b.length - 1; j >= 0; j--)
+                table[i * width + j] = a[i] === b[j]
+                    ? table[(i + 1) * width + j + 1] + 1
+                    : Math.max(table[(i + 1) * width + j], table[i * width + j + 1])
+        i = j = 0
+        while (i < a.length && j < b.length) {
+            if (a[i] === b[j]) { i++; j++ }
+            else if (table[(i + 1) * width + j] >= table[i * width + j + 1]) out.push({ op: "-", text: a[i++] })
+            else out.push({ op: "+", text: b[j++] })
+        }
+    }
+    while (i < a.length) out.push({ op: "-", text: a[i++] })
+    while (j < b.length) out.push({ op: "+", text: b[j++] })
+    return out
 }

@@ -2,9 +2,10 @@ import QtQuick
 import qs.Commons
 import qs.Commons as Commons
 import "Bezier.js" as BezierLib
+import "MotionState.js" as MotionState
 
 // Interactive cubic-bezier editor. Normalized space: x in [0,1],
-// y in [-0.5, 1.5]. P0=(0,0) and P3=(1,1) are fixed; P1/P2 drag.
+// y in [-1, 2]. P0=(0,0) and P3=(1,1) are fixed; P1/P2 drag.
 // A tracer dot sweeps the curve while it is being edited.
 Canvas {
     id: root
@@ -34,13 +35,19 @@ Canvas {
     readonly property real plotW: width - padL - padR
     readonly property real plotH: height - padT - padB
 
-    // y range shown: -0.25 .. 1.25
+    // y range shown: -0.25 .. 1.25, grown to fit handles beyond it.
+    readonly property var view: MotionState.curveView(p1y, p2y)
+    // Pointer positions map through the range shown when the drag began.
+    // Using the live one would feed each rescale back into the next position
+    // and send the handle running to the limit.
+    property var dragView: null
     function px(nx) { return padL + nx * plotW }
-    function py(ny) { return padT + (1.25 - ny) / 1.5 * plotH }
+    function py(ny) { return padT + (view.hi - ny) / (view.hi - view.lo) * plotH }
     function nx(pxVal) { return Math.min(1, Math.max(0, (pxVal - padL) / plotW)) }
     function ny(pyVal) {
-        var v = 1.25 - (pyVal - padT) / plotH * 1.5
-        return Math.min(1.5, Math.max(-0.5, v))
+        var range = dragView || view
+        var v = range.hi - (pyVal - padT) / plotH * (range.hi - range.lo)
+        return Math.min(MotionState.CURVE_Y_MAX, Math.max(MotionState.CURVE_Y_MIN, v))
     }
 
     onPaint: {
@@ -53,7 +60,7 @@ Canvas {
         for (var g = 0; g <= 4; g++) {
             var gx = px(g / 4)
             var gy = py(g / 4)
-            ctx.beginPath(); ctx.moveTo(gx, py(-0.25)); ctx.lineTo(gx, py(1.25)); ctx.stroke()
+            ctx.beginPath(); ctx.moveTo(gx, py(view.lo)); ctx.lineTo(gx, py(view.hi)); ctx.stroke()
             ctx.beginPath(); ctx.moveTo(px(0), gy); ctx.lineTo(px(1), gy); ctx.stroke()
         }
 
@@ -136,6 +143,7 @@ Canvas {
         }
 
         onPressed: function(m) {
+            root.dragView = root.view
             activeDrag = hit(m.x, m.y)
             if (activeDrag === 0) {
                 // Click empty space: snap nearest handle to the click.
@@ -156,6 +164,7 @@ Canvas {
             root.edited()
         }
 
-        onReleased: activeDrag = 0
+        onReleased: { activeDrag = 0; root.dragView = null }
+        onCanceled: { activeDrag = 0; root.dragView = null }
     }
 }

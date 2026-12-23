@@ -18,6 +18,7 @@ QtObject {
 
     // True while a helper run is in flight.
     property bool busy: false
+    readonly property bool reading: !!readProc && readProc.running
 
     signal written(bool ok, string message)
     signal restored(bool ok, string message)
@@ -79,6 +80,16 @@ QtObject {
         "  [ \"$(stat -c %s -- \"$rtmp\")\" -le 1048576 ] || { rm -f -- \"$rtmp\"; exit 16; }",
         "  rbits=$(stat -c %a -- \"$backup\" 2>/dev/null) && chmod \"$rbits\" -- \"$rtmp\" 2>/dev/null",
         "  sync -- \"$rtmp\" 2>/dev/null || sync",
+        "  # The replaced file becomes the backup, so a restore can be undone. If",
+        "  # the install then fails, the staged copy goes back as the backup.",
+        "  if [ -f \"$target\" ]; then",
+        "    btmp=$(mktemp -- \"$dir/.omamotion.XXXXXX\") || { rm -f -- \"$rtmp\"; exit 15; }",
+        "    readguarded \"$target\" > \"$btmp\" && [ \"$(stat -c %s -- \"$btmp\")\" -le 1048576 ] || { rm -f -- \"$rtmp\" \"$btmp\"; exit 19; }",
+        "    bits=$(stat -c %a -- \"$target\" 2>/dev/null) && chmod \"$bits\" -- \"$btmp\" 2>/dev/null",
+        "    mv -fT -- \"$btmp\" \"$backup\" || { rm -f -- \"$rtmp\" \"$btmp\"; exit 19; }",
+        "    if ! mv -fT -- \"$rtmp\" \"$target\"; then mv -fT -- \"$rtmp\" \"$backup\"; exit 17; fi",
+        "    exit 0",
+        "  fi",
         "  if ! mv -fT -- \"$rtmp\" \"$target\"; then rm -f -- \"$rtmp\"; exit 17; fi",
         "  exit 0",
         "fi",
@@ -131,7 +142,7 @@ QtObject {
         if (code === 21) return "staged file was incomplete — original left untouched"
         if (code === 23) return "config could not be read safely"
         if (code === 24) return "config file not found"
-        if (code === 26) return "File changed on disk. Reopen to load it."
+        if (code === 26) return "file changed on disk. Reload or reopen to load it."
         if (code === 25) return "backup path is a symlink — refusing to follow it"
         if (code === 16 || code === 17 || code === 22) return "could not install the new file"
         return "config helper failed (" + code + ")"
@@ -199,7 +210,7 @@ QtObject {
         proc.running = true
     }
 
-    // Put the pre-write snapshot back. Fires restored() when done.
+    // Swap the snapshot with the current file. Fires restored() when done.
     function restore() {
         if (path === "" || busy) {
             gate.restored(false, "cannot restore right now")
