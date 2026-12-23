@@ -251,4 +251,32 @@ assert.deepStrictEqual(diff("a\nmine", "a"), ["-mine"])
 const lines = (tag) => Array.from({ length: 1500 }, (_, i) => tag + i).join("\n")
 assert.strictEqual(diff(lines("a"), lines("b")).length, 3000)
 
+// --- preview model ---------------------------------------------------------------
+
+// Every leaf maps to a scene that exists, and playing it uses real settings.
+for (const leaf of [...motion.LEAVES.map((m) => m.leaf), ...Object.keys(motion.EXTRA_LEAVES), "unknownLeaf"])
+  assert.ok(motion.SCENES[motion.sceneFor(leaf)], leaf)
+assert.strictEqual(motion.motionFor(state, "windowsIn").ms, 410)
+assert.strictEqual(motion.motionFor(state, "windowsMove").ms, 379, "unset leaves inherit")
+assert.strictEqual(motion.motionFor(state, "specialWorkspaceIn").ms, 0, "off is inherited too")
+assert.strictEqual(motion.motionFor(state, "global").curve, motion.DEFAULT_CURVE)
+
+const offstage = (...args) => ({ ...motion.offstage(...args) })
+assert.deepStrictEqual(offstage("popin 87%", "right", false), { scaleX: 0.87, scaleY: 0.87, edge: "" })
+assert.deepStrictEqual(offstage("", "right", false), { scaleX: 0, scaleY: 0, edge: "" })
+assert.deepStrictEqual(offstage("slide", "right", false), { scaleX: 1, scaleY: 1, edge: "right" })
+assert.deepStrictEqual(offstage("slide bottom", "right", false), { scaleX: 1, scaleY: 1, edge: "bottom" })
+assert.deepStrictEqual(offstage("gnomed", "right", false), { scaleX: 1, scaleY: 0, edge: "" })
+assert.deepStrictEqual(offstage("fade", "top", true), { scaleX: 1, scaleY: 1, edge: "" })
+assert.deepStrictEqual({ ...motion.workspaceMotion("slidefadevert 20%") }, { vertical: true, distance: 0.2, fade: true })
+assert.deepStrictEqual({ ...motion.workspaceMotion("slide") }, { vertical: false, distance: 1, fade: false })
+
+// A sparse saved preset is filled in without touching the original.
+const sparse = { curves: { linear: { p1: [0, 0], p2: [1, 1] } }, animations: { fade: { enabled: false } } }
+const filled = motion.completed(sparse)
+assert.strictEqual(filled.animations.fade.enabled, false)
+assert.ok(filled.animations.windowsIn && filled.curves.quick)
+filled.curves.linear.p1[0] = 0.5
+assert.strictEqual(sparse.curves.linear.p1[0], 0)
+
 console.log("preset-store tests passed")

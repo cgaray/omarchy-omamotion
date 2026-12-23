@@ -196,6 +196,16 @@ function cloneCurves(src) {
     return out
 }
 
+// An independent copy of a saved state with every stock leaf and curve filled
+// in, which is also how the managed block reads back.
+function completed(state) {
+    var out = defaultState()
+    var copy = JSON.parse(JSON.stringify(state))
+    for (var curve in copy.curves) out.curves[curve] = copy.curves[curve]
+    for (var leaf in copy.animations) out.animations[leaf] = copy.animations[leaf]
+    return out
+}
+
 // Presets replace the animations table wholesale and keep the curve library.
 function applyPreset(state, name) {
     var s = defaultState()
@@ -360,4 +370,100 @@ function currentVibe(state) {
         if (sameAnimations(state.animations, applyPreset(state, id).animations)) return id
     }
     return ""
+}
+
+// ------------------------------------------------------------ preview model
+
+// Hyprland's built-in curve, used wherever "default" is named.
+var DEFAULT_CURVE = { p1: [0, 0.75], p2: [0.15, 1] }
+
+// Parents of the leaves the preview plays. Hyprland uses the parent's
+// settings for a leaf that has none of its own.
+var PARENTS = {
+    "windowsIn": "windows", "windowsOut": "windows", "windowsMove": "windows",
+    "layersIn": "layers", "layersOut": "layers",
+    "fadeIn": "fade", "fadeOut": "fade", "fadeSwitch": "fade",
+    "fadeLayers": "fade", "fadeLayersIn": "fadeLayers", "fadeLayersOut": "fadeLayers",
+    "workspacesIn": "workspaces", "workspacesOut": "workspaces",
+    "specialWorkspace": "workspaces", "specialWorkspaceIn": "specialWorkspace",
+    "specialWorkspaceOut": "specialWorkspace"
+}
+
+function curvePoints(state, name) {
+    return Object.prototype.hasOwnProperty.call(state.curves, name)
+        ? state.curves[name] : DEFAULT_CURVE
+}
+
+// What actually plays for a leaf: { ms, curve, style }. ms is 0 when it is off.
+function motionFor(state, leaf) {
+    var name = leaf
+    while (!state.animations[name] && PARENTS[name]) name = PARENTS[name]
+    var entry = state.animations[name] || state.animations.global
+    if (!entry || !entry.enabled) return { ms: 0, curve: DEFAULT_CURVE, style: "" }
+    return {
+        ms: Math.round((entry.speed === undefined ? 1 : entry.speed) * 100),
+        curve: curvePoints(state, entry.bezier),
+        style: entry.style || ""
+    }
+}
+
+// The desktop event that shows a leaf off, and the leaves that take part.
+var SCENES = {
+    open:      ["windowsIn", "fadeIn", "windowsMove"],
+    close:     ["windowsOut", "fadeOut", "windowsMove"],
+    move:      ["windowsMove"],
+    layerIn:   ["layersIn", "fadeLayersIn"],
+    layerOut:  ["layersOut", "fadeLayersOut"],
+    workspace: ["workspacesIn"],
+    special:   ["specialWorkspaceIn"],
+    focus:     ["border", "fadeSwitch"]
+}
+
+function sceneFor(leaf) {
+    if (leaf === "windowsOut" || leaf === "fadeOut") return "close"
+    if (leaf === "windows" || leaf === "windowsMove") return "move"
+    if (leaf === "layersOut" || leaf === "fadeLayersOut") return "layerOut"
+    if (/^(layers|fadeLayers|fadePopups)/.test(leaf)) return "layerIn"
+    if (/^workspaces/.test(leaf)) return "workspace"
+    if (/^specialWorkspace/.test(leaf)) return "special"
+    if (leaf === "border" || leaf === "fadeSwitch" || /angle$/.test(leaf)) return "focus"
+    return "open"
+}
+
+// One-line description of a leaf's settings.
+function describe(state, leaf) {
+    var entry = state.animations[leaf]
+    if (!entry) return ""
+    if (!entry.enabled) return "Off, changes instantly"
+    var parts = [Math.round((entry.speed || 1) * 100) + " ms", entry.bezier || "default"]
+    if (entry.style) parts.push(entry.style)
+    return parts.join("  ·  ")
+}
+
+// Where a view starts (or ends) relative to its resting place, as fractions of
+// its own size: { scaleX, scaleY, dx, dy }, with dy: "top"/"bottom" meaning
+// fully past that screen edge. Mirrors Hyprland's window and layer controllers.
+function offstage(style, nearestEdge, isLayer) {
+    var none = { scaleX: 1, scaleY: 1, edge: "" }
+    var percent = /(\d+)%$/.exec(style)
+    if (/^gnome/.test(style)) return isLayer ? none : { scaleX: 1, scaleY: 0, edge: "" }
+    if (/^slide/.test(style)) {
+        var arg = style.split(" ")[1] || ""
+        var known = ["top", "bottom", "left", "right"].indexOf(arg) !== -1
+        return { scaleX: 1, scaleY: 1, edge: known ? arg : arg && !isLayer ? "top" : nearestEdge }
+    }
+    if (isLayer && !/^popin/.test(style)) return none
+    var from = percent ? Number(percent[1]) / 100 : 0
+    return { scaleX: from, scaleY: from, edge: "" }
+}
+
+// How a workspace switch moves: { vertical, distance, fade }.
+function workspaceMotion(style) {
+    if (style === "fade") return { vertical: false, distance: 0, fade: true }
+    var percent = /(\d+)%$/.exec(style)
+    return {
+        vertical: /^slide(fade)?vert/.test(style) || / (top|bottom)\b/.test(style),
+        distance: percent ? Number(percent[1]) / 100 : 1,
+        fade: /^slidefade/.test(style)
+    }
 }
