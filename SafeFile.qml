@@ -26,6 +26,9 @@ QtObject {
     signal loaded(bool ok, string text, string message)
     signal probed(bool available)
 
+    // Exit code of the last write. 26 means the file was not as last read.
+    property int writeCode: 0
+
     // Internal run bookkeeping.
     property string pendingText: ""
     property string mode: "install"
@@ -72,7 +75,13 @@ QtObject {
         "  exit 0",
         "fi",
         "",
+        "# Closing the studio kills this shell but not its children, so write from a",
+        "# child. It then finishes, or stops untouched if its input was cut short,",
+        "# instead of dying between replacing the backup and replacing the file.",
+        "(",
         "tmp=$(mktemp -- \"$dir/.omamotion.XXXXXX\") || exit 18",
+        "btmp=",
+        "drop() { rm -f -- \"$tmp\" ${btmp:+\"$btmp\"}; exit \"$1\"; }",
         "bits=",
         "[ -f \"$target\" ] && { bits=$(stat -c %a -- \"$target\" 2>/dev/null) || bits=; }",
         "# A target swapped to a symlink between the check and here would give",
@@ -80,18 +89,19 @@ QtObject {
         "case $bits in ''|*[!0-7]*) bits= ;; esac",
         "if [ -n \"$bits\" ]; then chmod \"$bits\" -- \"$tmp\" 2>/dev/null; else chmod 644 -- \"$tmp\" 2>/dev/null; fi",
         "",
-        "if [ \"$mode\" = absent ] && [ -e \"$target\" ]; then rm -f -- \"$tmp\"; exit 26; fi",
+        "if [ \"$mode\" = absent ] && [ -e \"$target\" ]; then drop 26; fi",
         "",
         "# Checked input is the new bytes followed by the previous file for cmp.",
         "if [ \"$mode\" = checked ]; then",
-        "  [ -f \"$target\" ] || { rm -f -- \"$tmp\"; exit 26; }",
-        "  dd iflag=count_bytes count=\"$want\" bs=65536 status=none > \"$tmp\" || { rm -f -- \"$tmp\"; exit 20; }",
+        "  [ -f \"$target\" ] || drop 26",
+        "  # fullblock: a short read from the pipe must not count as a whole block.",
+        "  dd iflag=count_bytes,fullblock count=\"$want\" bs=65536 status=none > \"$tmp\" || drop 20",
         "else",
-        "  cat > \"$tmp\" || { rm -f -- \"$tmp\"; exit 20; }",
+        "  cat > \"$tmp\" || drop 20",
         "fi",
         "sync -- \"$tmp\" 2>/dev/null || sync",
         "got=$(stat -c %s -- \"$tmp\" 2>/dev/null) || got=",
-        "if [ \"$got\" != \"$want\" ]; then rm -f -- \"$tmp\"; exit 21; fi",
+        "[ \"$got\" = \"$want\" ] || drop 21",
         "",
         "# Nothing was there when the caller looked. Never replace, or snapshot over",
         "# the backup, a file that has appeared since. -n leaves the stage behind",
@@ -111,18 +121,39 @@ QtObject {
         "# never destroys the recovery point. mktemp is O_EXCL so the snapshot cannot",
         "# be a planted symlink, and mv replaces a symlink at $backup instead of",
         "# writing through it -- redirecting straight to $backup followed one.",
-        "if [ \"$keepbak\" = 1 ] && [ -f \"$target\" ]; then",
-        "  btmp=$(mktemp -- \"$dir/.omamotion.XXXXXX\") || { rm -f -- \"$tmp\"; exit 18; }",
-        "  if ! readguarded \"$target\" > \"$btmp\"; then rm -f -- \"$tmp\" \"$btmp\"; exit 19; fi",
-        "  if [ \"$mode\" = checked ] && ! cmp -s -- \"$btmp\" -; then",
-        "    rm -f -- \"$tmp\" \"$btmp\"; exit 26",
-        "  fi",
+        "if [ \"$mode\" = checked ] || { [ \"$keepbak\" = 1 ] && [ -f \"$target\" ]; }; then",
+        "  btmp=$(mktemp -- \"$dir/.omamotion.XXXXXX\") || drop 18",
+        "  readguarded \"$target\" > \"$btmp\" || drop 19",
+        "  if [ \"$mode\" = checked ] && ! cmp -s -- \"$btmp\" -; then drop 26; fi",
         "  [ -n \"$bits\" ] && chmod \"$bits\" -- \"$btmp\" 2>/dev/null",
-        "  if ! mv -fT -- \"$btmp\" \"$backup\"; then rm -f -- \"$tmp\" \"$btmp\"; exit 19; fi",
         "fi",
-        "if ! mv -fT -- \"$tmp\" \"$target\"; then rm -f -- \"$tmp\"; exit 22; fi",
+        "",
+        "# Someone may still save between that comparison and the replacement. Swap the",
+        "# two files and look at what came out: if it is not what was compared, put it",
+        "# back. The staged name is only removed while it holds our own text.",
+        "putback() {",
+        "  mv --exchange -T -- \"$tmp\" \"$target\" 2>/dev/null && drop \"$1\"",
+        "  mv -nT -- \"$tmp\" \"$target\" 2>/dev/null",
+        "  rm -f -- \"$btmp\"",
+        "  exit \"$1\"",
+        "}",
+        "if [ \"$mode\" = checked ] && mv --exchange -T -- \"$tmp\" \"$target\" 2>/dev/null; then",
+        "  if [ -L \"$tmp\" ] || [ ! -f \"$tmp\" ] || ! cmp -s -- \"$tmp\" \"$btmp\"; then putback 26; fi",
+        "  if [ \"$keepbak\" = 1 ]; then mv -fT -- \"$btmp\" \"$backup\" || putback 19; fi",
+        "  # Hyprland reloads when the file it was watching is deleted.",
+        "  rm -f -- \"$tmp\" \"$btmp\"",
+        "  sync -- \"$dir\" 2>/dev/null",
+        "  exit 0",
+        "fi",
+        "",
+        "# Without coreutils 9.5 or filesystem support for swapping, replace it directly.",
+        "if [ \"$keepbak\" = 1 ] && [ -n \"$btmp\" ]; then mv -fT -- \"$btmp\" \"$backup\" || drop 19",
+        "elif [ -n \"$btmp\" ]; then rm -f -- \"$btmp\"; fi",
+        "mv -fT -- \"$tmp\" \"$target\" || drop 22",
         "sync -- \"$dir\" 2>/dev/null",
-        "exit 0"
+        "exit 0",
+        ")",
+        "exit $?"
     ].join("\n")
 
     function describe(code) {
@@ -135,6 +166,7 @@ QtObject {
         if (code === 21) return "staged file was incomplete — original left untouched"
         if (code === 23) return "config could not be read safely"
         if (code === 24) return "config file not found"
+        if (code === notText) return "file is not plain UTF-8 text, so it cannot be saved unchanged"
         if (code === 26) return "file changed on disk. Reload or reopen to load it."
         if (code === 25) return "backup path is a symlink — refusing to follow it"
         if (code === 22) return "could not install the new file"
@@ -148,6 +180,9 @@ QtObject {
 
     // ---- reading ----------------------------------------------------------
 
+    // Reported when decoding would alter the file: bytes that are not UTF-8, or
+    // a byte order mark. Writing the decoded text back would lose them.
+    readonly property int notText: 27
     property int readCode: 0
     property bool readCodeIn: false
     property bool readTextIn: false
@@ -167,6 +202,8 @@ QtObject {
     // arrive in either order, so settle only once both are in.
     function settleRead() {
         if (!readCodeIn || !readTextIn) return
+        if (readCode === 0 && !LuaConfig.exceedsLimit(readText)
+            && readOut.data.byteLength !== LuaConfig.utf8Length(readText)) readCode = notText
         var ok = readCode === 0
         gate.loaded(ok, ok ? readText : "", ok ? "" : describe(readCode))
     }
@@ -209,6 +246,7 @@ QtObject {
             readText = pendingText
             readCode = 0        // the file exists now, even if it did not before
         }
+        writeCode = code
         busy = false
         pendingText = ""
         gate.written(ok, ok ? "" : describe(code))

@@ -4,10 +4,12 @@ import "PresetStore.js" as PresetStore
 
 // Omarchy watches the plugin directory and reloads the studio on writes.
 // Both views read the same library. Only a missing file permits fallback.
+// A save goes ahead only if the library is still as it was read.
 SafeFile {
     id: library
     readonly property string config: Quickshell.env("HOME") + "/.config/"
     path: config + "omarchy/omamotion-presets.json"
+    checkChanges: true
     property var presets: []
     property bool ready: false
     property string error: ""

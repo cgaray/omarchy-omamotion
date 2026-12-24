@@ -74,7 +74,9 @@ stays still until you press **Replay**.
 
 Use **Save preset** in the studio. A preset contains the current
 animation state and curve library. The bar picker previews and applies saved
-presets.
+presets. Saving under a name that is already in use asks you to save again
+before replacing that preset. If the preset file has changed since the studio
+read it, nothing is saved and the list is reloaded.
 
 Saved presets appear beside the built-in ones in the studio. Hover over one to
 rename or delete it.
@@ -113,7 +115,7 @@ The studio and picker read the file when opened. If the file has changed
 when OmaMotion stages a save, use **Reload** or reopen the editor to load the
 newer version. The edit that could not be saved is discarded.
 OmaMotion refuses broken markers, unsupported managed settings, symlinks,
-non-regular files and configurations over 1 MiB.
+non-regular files, files that are not plain UTF-8 and configurations over 1 MiB.
 
 **Reset all** removes the managed block. **Restore backup** replaces the
 **entire file**, including unrelated edits, with the snapshot from the
