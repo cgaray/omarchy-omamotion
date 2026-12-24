@@ -248,6 +248,20 @@ function completed(state) {
     return out
 }
 
+// Most curves a managed block or preset may hold.
+var MAX_CURVES = 64
+
+// What applying a saved preset gives: its settings, plus the curves in state
+// that it does not have. Its own version wins where both have one.
+// Null when that would be more curves than can be read back.
+function applySaved(state, saved) {
+    var out = completed(saved)
+    var kept = cloneCurves(state.curves)
+    for (var name in kept)
+        if (!Object.prototype.hasOwnProperty.call(out.curves, name)) out.curves[name] = kept[name]
+    return Object.keys(out.curves).length > MAX_CURVES ? null : out
+}
+
 // Presets replace the animations table wholesale and keep the curve library.
 function applyPreset(state, name) {
     var s = defaultState()

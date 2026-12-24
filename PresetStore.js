@@ -56,7 +56,7 @@ function validState(state) {
         || !state.animations || typeof state.animations !== "object") return false
 
     var curveNames = Object.keys(state.curves)
-    if (curveNames.length === 0 || curveNames.length > 64) return false
+    if (curveNames.length === 0 || curveNames.length > MotionState.MAX_CURVES) return false
     for (var i = 0; i < curveNames.length; i++) {
         if (!validToken(curveNames[i])) return false
         var curve = state.curves[curveNames[i]]

@@ -32,8 +32,11 @@ Panel {
         for (var vibe of MotionState.VIBES)
             rows.push({ name: vibe.name, desc: vibe.desc,
                         state: MotionState.applyPreset(state || MotionState.defaultState(), vibe.id) })
-        for (var custom of presetFile.presets)
-            rows.push({ name: custom.name, desc: "Saved preset", state: MotionState.completed(custom.state) })
+        for (var custom of presetFile.presets) {
+            var applied = MotionState.applySaved(state || MotionState.defaultState(), custom.state)
+            rows.push({ name: custom.name, desc: "Saved preset", tooMany: !applied,
+                        state: applied || MotionState.completed(custom.state) })
+        }
         return rows
     }
     // The hovered row is replaced along with the rest.
@@ -73,6 +76,10 @@ Panel {
 
     function applyItem(item) {
         if (!state || configWriter.busy) return
+        if (item.tooMany) {
+            saveStatus = "Too many curves to add this preset's. Delete some in the studio first."
+            return
+        }
         var text = LuaConfig.applyToText(fileText, LuaConfig.generateBody(item.state))
         // Writing the same text again would only replace the backup with it.
         if (text === fileText) { root.close(); return }

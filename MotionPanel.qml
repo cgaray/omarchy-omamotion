@@ -97,6 +97,7 @@ Item {
         if (configLocked || customBodies.length === 0) return ""
         var current = LuaConfig.generateBody(state)
         var match = customBodies.filter(function (p) { return p.body === current })[0]
+            || customBodies.filter(function (p) { return LuaConfig.matchesSaved(current, p.body) })[0]
         return match ? match.name : ""
     }
     // Follows additions and removals only, so dragging a handle does not
@@ -414,7 +415,7 @@ Item {
     function addCustomCurve() {
         var base = root.state.curves[root.activeCurve] || { p1: [0.23, 1], p2: [0.32, 1] }
         var wanted = newCurveName.text.trim() || "custom"
-        if (Object.keys(state.curves).length >= 64) { statusText = "Curve limit reached"; return }
+        if (Object.keys(state.curves).length >= MotionState.MAX_CURVES) { statusText = "Curve limit reached"; return }
         if (!PresetStore.validToken(wanted) || wanted === "default") {
             statusText = wanted === "default"
                 ? "\"default\" is Hyprland's own curve — choose another name"
@@ -489,10 +490,14 @@ Item {
 
     function applyCustomPreset(preset) {
         if (configLocked || configWriter.busy) return
+        var next = MotionState.applySaved(root.state, preset.state)
+        if (!next) {
+            statusText = "Too many curves to add this preset's. Delete some you do not use first."
+            return
+        }
         saveTimer.stop()
-        root.state = MotionState.completed(preset.state)
+        root.state = next
         refreshExtraLeaves()
-        if (!root.state.curves[activeCurve]) activeCurve = Object.keys(root.state.curves)[0]
         refreshEditor()
         saveNow()
     }
