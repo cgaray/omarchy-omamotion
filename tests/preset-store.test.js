@@ -279,6 +279,38 @@ assert.ok(filled.animations.windowsIn && filled.curves.quick)
 filled.curves.linear.p1[0] = 0.5
 assert.strictEqual(sparse.curves.linear.p1[0], 0)
 
+// Applying a saved preset keeps the curves it does not have.
+const drawn = motion.defaultState()
+drawn.curves.mine = { p1: [0.1, 0.2], p2: [0.3, 0.4] }
+drawn.curves.shared = { p1: [0, 0], p2: [1, 1] }
+const setup = motion.defaultState()
+setup.curves.shared = { p1: [0.5, 0.5], p2: [0.6, 0.6] }
+setup.animations.windows = { enabled: true, speed: 7, bezier: "shared" }
+const applied = motion.applySaved(drawn, setup)
+assert.deepStrictEqual([...applied.curves.mine.p1], [0.1, 0.2])
+assert.deepStrictEqual([...applied.curves.shared.p1], [0.5, 0.5])
+assert.strictEqual(applied.animations.windows.speed, 7)
+assert.strictEqual(lua.readState(lua.applyToText("", lua.generateBody(applied))).error, "")
+applied.curves.mine.p1[0] = 0.9
+assert.strictEqual(drawn.curves.mine.p1[0], 0.1, "inputs are not modified")
+
+// The preset still counts as the one in use, until something else differs.
+const setupBody = lua.generateBody(motion.completed(setup))
+assert.strictEqual(lua.matchesSaved(lua.generateBody(applied), setupBody), true)
+applied.curves.shared.p1[0] = 0.4
+assert.strictEqual(lua.matchesSaved(lua.generateBody(applied), setupBody), false)
+assert.strictEqual(lua.matchesSaved(lua.generateBody(drawn), setupBody), false)
+const moreLeaves = motion.applySaved(drawn, setup)
+moreLeaves.animations.specialWorkspace = { enabled: false }
+assert.strictEqual(lua.matchesSaved(lua.generateBody(moreLeaves), setupBody), false)
+
+// Never past the number of curves that can be read back.
+const full = motion.defaultState()
+for (let i = 0; Object.keys(full.curves).length < motion.MAX_CURVES; i++)
+  full.curves["c" + i] = { p1: [0, 0], p2: [1, 1] }
+assert.ok(motion.applySaved(full, motion.defaultState()))
+assert.strictEqual(motion.applySaved(full, setup), null)
+
 // --- styles Hyprland accepts -------------------------------------------------------
 
 // Port of CHyprAnimationManager::styleValidInConfigVar.

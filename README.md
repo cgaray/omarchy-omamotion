@@ -74,7 +74,8 @@ stays still until you press **Replay**.
 
 Use **Save preset** in the studio. A preset contains the current
 animation state and curve library. The bar picker previews and applies saved
-presets. Saving under a name that is already in use asks you to save again
+presets. Applying one keeps your other curves; where both have a curve of the
+same name, the preset's is used. Saving under a name that is already in use asks you to save again
 before replacing that preset. If the preset file has changed since the studio
 read it, nothing is saved and the list is reloaded.
 

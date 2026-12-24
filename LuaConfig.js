@@ -220,6 +220,16 @@ function generateBody(state) {
     return lines.join("\n")
 }
 
+// Whether a body has everything in a saved preset's body and nothing more than
+// extra curves, which applying the preset would keep.
+function matchesSaved(body, saved) {
+    var lines = body.split("\n"), wanted = saved.split("\n")
+    return wanted.every(function (line) { return lines.indexOf(line) !== -1 })
+        && lines.every(function (line) {
+            return line.indexOf("hl.curve(") === 0 || wanted.indexOf(line) !== -1
+        })
+}
+
 // Always add exactly one separator so Reset can remove exactly what we wrote.
 function applyToText(fileText, body) {
     var block = findBlock(fileText)
